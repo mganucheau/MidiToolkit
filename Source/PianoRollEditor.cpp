@@ -1,4 +1,5 @@
 #include "PianoRollEditor.h"
+#include "BrowserPanels.h"
 #include <algorithm>
 
 namespace pflow {
@@ -109,8 +110,7 @@ void PianoRollMini::paint(juce::Graphics& g)
         const float h = map.rowH;
         if (y + h < b.getY() || y > b.getBottom()) continue;
         const bool black = isBlackKeyPitch(p);
-        // Levels lanes: black-key rows are a 4% ink wash over the surface.
-        g.setColour(black ? ds::surface200().overlaidWith(ds::ink().withAlpha(0.05f)) : ds::surface200());
+        g.setColour(black ? colours::rollShade() : colours::rollBg());
         g.fillRect(b.getX(), y, b.getWidth(), h);
         if (!black)
         {
@@ -166,19 +166,23 @@ void PianoRollMini::paint(juce::Graphics& g)
     for (int bar = 0; bar < displayBars; ++bar)
     {
         const float x = b.getX() + (float) (bar * kStepsPerBar) * pps;
+        const auto gridInk = contrastLineOn(colours::rollBg());
         if (displayBars <= 8)
         {
-            g.setColour(ds::line().withAlpha(0.55f));
+            g.setColour(gridInk.withAlpha(0.55f));
             for (int q = 1; q < 4; ++q)
-                g.fillRect(x + (float) (q * kStepsPerBar / 4) * pps, b.getY(), 1.0f, b.getHeight());
+            {
+                const float qx = std::round(x + (float) (q * kStepsPerBar / 4) * pps);
+                g.fillRect(qx, b.getY(), 1.0f, b.getHeight());
+            }
         }
         if (bar > 0)
         {
-            g.setColour(ds::line());
-            g.fillRect(x - 0.5f, b.getY(), 1.5f, b.getHeight());
+            g.setColour(gridInk.withAlpha(0.95f));
+            g.fillRect(std::round(x), b.getY(), 2.0f, b.getHeight());
         }
         g.setColour(ds::inkMuted());
-        g.fillRect(x, 0.0f, 1.0f, (float) kRulerH);
+        g.fillRect(std::round(x), 0.0f, 1.0f, (float) kRulerH);
         if (bar % every == 0)
         {
             g.setColour(ds::ink());
@@ -388,6 +392,13 @@ PianoRollEditor::PianoRollEditor()
 
 PianoRollEditor::~PianoRollEditor() = default;
 
+void PianoRollEditor::lookAndFeelChanged()
+{
+    if (hasClip)
+        noteColour = kindClipColour(clip.kind);
+    repaint();
+}
+
 // ── model → view ─────────────────────────────────────────────────────────────
 
 void PianoRollEditor::setClip(const StepClip& c, const ClipEdit& e, const GrooveParams& k)
@@ -396,8 +407,7 @@ void PianoRollEditor::setClip(const StepClip& c, const ClipEdit& e, const Groove
     const int prevBars = hasClip ? resolved.bars : -1;
     hasClip = true;
     clip = c;
-    // Theme note colour (primary/accent) — stay opaque enough to read at any velocity.
-    noteColour = ds::note();
+    noteColour = kindClipColour(c.kind);
     edit = e;
     groove = k;
     rebuildResolved();
@@ -585,6 +595,22 @@ void PianoRollEditor::rebuildResolved()
     resolved = resolveClip(clip, edit, nullptr, scope);
     grooved = applyClipGroove(resolved.notes, edit, groove, clip.complexity,
                               clip.kind, clip.root, edit.mode, scope);
+    if (!edit.noteTimeScale.empty())
+    {
+        for (auto& n : grooved)
+        {
+            const auto it = edit.noteTimeScale.find(n.id);
+            if (it == edit.noteTimeScale.end() || it->second <= 0.0)
+                continue;
+            n.start *= it->second;
+            n.len = std::max(0.05, n.len * it->second);
+        }
+        double maxEnd = 0.0;
+        for (const auto& n : grooved)
+            maxEnd = std::max(maxEnd, n.start + n.len);
+        const int needBars = (int) std::ceil(maxEnd / (double) kStepsPerBar);
+        resolved.bars = std::max(resolved.bars, std::max(1, needBars));
+    }
     refitClipGroove(grooved, edit, scope);
 
     ClipEdit noTrim = edit;
@@ -835,10 +861,12 @@ void PianoRollEditor::toggleTrim()
     if (toRemove.empty())
         return;
 
-    applyEdit([toRemove](ClipEdit& e)
+    const auto scope = selection;
+    applyEdit([toRemove, scope](ClipEdit& e)
     {
         e.clearTrim();
         e.removedBars = toRemove;
+        e.trimScope = scope;
     });
 }
 
@@ -930,10 +958,15 @@ void PianoRollEditor::paintTimeRulerLabels(juce::Graphics& g, float viewX,
     const float pps = pxPerStep();
     if (pps <= 0.0f) return;
 
-    const int bars = juce::jmax(1, resolved.bars);
-    const float pxPerBar = (float) kStepsPerBar * (float) timeStretch * pps;
+    // Output bars: 2× performs the same notes across twice as many measures.
+    const int bars = juce::jmax(1, (int) std::lround((double) juce::jmax(1, resolved.bars) * timeStretch));
+    const float pxPerBar = (float) kStepsPerBar * pps;
     const float pxPerBeat = pxPerBar / 4.0f;
-    const float pxPerDiv = (float) juce::jmax(1, divisionSteps) * (float) timeStretch * pps;
+    const float pxPerDiv = (float) juce::jmax(1, divisionSteps) * pps;
+    auto xOf = [&](double outputStep)
+    {
+        return std::round((float) outputStep * pps) - viewX;
+    };
     constexpr float kMinLabelPx = 30.0f;
 
     // Label resolution scales with how much room each measure has on screen
@@ -978,8 +1011,7 @@ void PianoRollEditor::paintTimeRulerLabels(juce::Graphics& g, float viewX,
         {
             if (res == Res::EveryNBars && (bar % barStride) != 0)
                 continue;
-            const double step = (double) bar * (double) kStepsPerBar;
-            const float x = contentXFromStep(step) - viewX;
+            const float x = xOf((double) bar * (double) kStepsPerBar);
             if (x < -40.0f || x > width + 4.0f) continue;
             drawLabel(x, bar < bars ? juce::String(bar + 1) : juce::String(), true);
         }
@@ -989,8 +1021,7 @@ void PianoRollEditor::paintTimeRulerLabels(juce::Graphics& g, float viewX,
         const int totalBeats = bars * 4;
         for (int beat = 0; beat <= totalBeats; ++beat)
         {
-            const double step = (double) beat * 4.0; // 4 steps per beat
-            const float x = contentXFromStep(step) - viewX;
+            const float x = xOf((double) beat * 4.0); // 4 steps per beat
             if (x < -40.0f || x > width + 4.0f) continue;
             const int bar = beat / 4;
             const int beatInBar = beat % 4;
@@ -1008,7 +1039,7 @@ void PianoRollEditor::paintTimeRulerLabels(juce::Graphics& g, float viewX,
         const int total = (int) std::lround((double) bars * (double) kStepsPerBar);
         for (int s = 0; s <= total; s += div)
         {
-            const float x = contentXFromStep((double) s) - viewX;
+            const float x = xOf((double) s);
             if (x < -40.0f || x > width + 4.0f) continue;
             const int bar = s / kStepsPerBar;
             const int stepInBar = s % kStepsPerBar;
@@ -1051,11 +1082,8 @@ void PianoRollEditor::selectPitch(int pitch, bool additive)
     for (const auto& n : grooved)
         if (n.pitch == pitch)
             selection.insert(n.id);
-    refreshControls();
-    rollContent.repaint();
-    gutter.repaint();
-    velocityLane.repaint();
     grabKeyboardFocus();
+    notifySelectionChanged();
 }
 
 // ── row geometry ─────────────────────────────────────────────────────────────
@@ -1141,12 +1169,11 @@ void PianoRollEditor::computePxPerStepBase()
     visW = juce::jmax(60, visW);
 
     const int clipBars = juce::jmax(1, resolved.bars);
-    // Clip (≤0 legacy / -1): fit the whole clip. Otherwise fit exactly N bars
-    // across the piano-roll viewport so "8 bars" fills the window with 8 bars.
+    // Clip (≤0 legacy / -1): fit the source clip. Otherwise fit exactly N source
+    // bars. Time stretch is not folded in, so 2× lengthens the roll instead of
+    // squeezing the longer clip back into the same window.
     const int bars = (visibleBarsZoom <= 0) ? clipBars : juce::jmax(1, visibleBarsZoom);
-    const double stretch = juce::jmax(0.25, timeStretch);
-    // Visual span of one musical bar at zoomX=1.
-    const double visualSteps = (double) bars * (double) kStepsPerBar * stretch;
+    const double visualSteps = (double) bars * (double) kStepsPerBar;
     pxPerStepBase = juce::jmax(0.25f, (float) ((double) visW / juce::jmax(1.0, visualSteps)));
 }
 
@@ -1665,7 +1692,7 @@ void PianoRollEditor::RollContent::paint(juce::Graphics& g)
     const float pps = ed.pxPerStep();
     const auto clipB = g.getClipBounds().toFloat();
 
-    // Pitch rows: quiet zebra via black-key lane shade only (no loud accent washes).
+    // Key rows: neutral gray, black keys a step darker, so the note colour stays the one that reads.
     const int firstRow = juce::jmax(0, (int) std::floor(clipB.getY() / ed.effRowH()));
     const int lastRow = juce::jmin(ed.numRows() - 1, (int) std::ceil(clipB.getBottom() / ed.effRowH()));
     for (int row = firstRow; row <= lastRow; ++row)
@@ -1674,8 +1701,7 @@ void PianoRollEditor::RollContent::paint(juce::Graphics& g)
         const int pitch = ed.pitchForRow(row);
         if (isBlackKeyPitch(pitch))
         {
-            // Labelled roll: black-key lanes sit a clear step darker than white-key lanes.
-            g.setColour(colours::rollShade().withMultipliedAlpha(1.7f));
+            g.setColour(colours::rollShade());
             g.fillRect(clipB.getX(), y, clipB.getWidth(), ed.effRowH());
         }
         if (ed.hasClip && !ed.edit.isNoteFilterEnabled(pitch))
@@ -1696,36 +1722,48 @@ void PianoRollEditor::RollContent::paint(juce::Graphics& g)
         }
     }
 
-    // Vertical grid, three clear steps: bar (2 px, full line), beat (1 px),
-    // grid division (1 px, faint). Drawn per 16th so beats show on any grid setting.
-    const int total = ed.totalSteps();
-    const int div = juce::jmax(1, ed.divisionSteps);
-    for (int s = 0; s <= total; ++s)
+    // Vertical grid on the output timeline. Snapped to whole pixels and inked
+    // against the gray key row so a fractional x or a faint theme line cannot
+    // drop out toward the right of the roll.
     {
-        const bool isBar = (s % kStepsPerBar) == 0;
-        const bool isBeat = (s % 4) == 0;
-        const bool isDiv = (s % div) == 0;
-        if (!isBar && !isBeat && !isDiv) continue;
-        const float x = ed.contentXFromStep((double) s);
-        if (x < clipB.getX() - 2.0f || x > clipB.getRight() + 2.0f) continue;
-        if (isBar)
+        const float stepPx = pps;
+        const double outSpan = (double) juce::jmax(1, ed.resolved.bars)
+                             * (double) kStepsPerBar
+                             * juce::jmax(0.25, ed.timeStretch);
+        const int covered = stepPx > 0.2f
+            ? (int) std::ceil((double) getWidth() / (double) stepPx)
+            : 0;
+        const int last = juce::jmax((int) std::ceil(outSpan), covered);
+        const int div = juce::jmax(1, ed.divisionSteps);
+        const auto ink = contrastLineOn(colours::rollBg());
+        for (int s = 0; s <= last; ++s)
         {
-            g.setColour(ds::line());
-            g.fillRect(x - 1.0f, clipB.getY(), 2.0f, clipB.getHeight());
-        }
-        else if (isBeat)
-        {
-            g.setColour(ds::line().withAlpha(0.70f));
-            g.fillRect(x - 0.5f, clipB.getY(), 1.0f, clipB.getHeight());
-        }
-        else
-        {
-            g.setColour(ds::line().withAlpha(0.30f));
-            g.fillRect(x - 0.5f, clipB.getY(), 1.0f, clipB.getHeight());
+            const bool isBar = (s % kStepsPerBar) == 0;
+            const bool isBeat = (s % 4) == 0;
+            const bool isDiv = (s % div) == 0;
+            if (!isBar && !isBeat && !isDiv) continue;
+            const float x = std::round((float) s * stepPx);
+            if (x < clipB.getX() - 2.0f || x > clipB.getRight() + 2.0f) continue;
+            if (isBar)
+            {
+                g.setColour(ink.withAlpha(0.95f));
+                g.fillRect(x, clipB.getY(), 2.0f, clipB.getHeight());
+            }
+            else if (isBeat)
+            {
+                g.setColour(ink.withAlpha(0.70f));
+                g.fillRect(x, clipB.getY(), 1.0f, clipB.getHeight());
+            }
+            else
+            {
+                g.setColour(ink.withAlpha(0.45f));
+                g.fillRect(x, clipB.getY(), 1.0f, clipB.getHeight());
+            }
         }
     }
 
-    // MIDI notes use --note; playhead uses --acc (§1 / §6).
+    // Notes use the clip kind colour. They sit on the grid so the lines stay
+    // visible in the gaps.
     const bool draggingNotes = drag == Drag::Note;
     const bool resizingNotes = drag == Drag::NoteResize;
     const int scaleRoot = ed.edit.root >= 0 ? ed.edit.root : ed.clip.root;
@@ -1773,15 +1811,15 @@ void PianoRollEditor::RollContent::paint(juce::Graphics& g)
         g.drawRect(marquee, 1.0f);
     }
 
-    // Playhead: the play colour (it moves because the music does).
+    if (ed.hasClip)
+        ed.paintLoopOverlay(g, clipB, clipB.getY(), clipB.getBottom());
+
     if (ed.playing)
     {
         g.setColour(ds::play());
-        g.fillRect((float) (ed.playheadStep * ed.timeStretch) * pps - 1.0f, clipB.getY(), 2.0f, clipB.getHeight());
+        g.fillRect(std::round((float) (ed.playheadStep * ed.timeStretch) * pps) - 1.0f,
+                   clipB.getY(), 2.0f, clipB.getHeight());
     }
-
-    if (ed.hasClip)
-        ed.paintLoopOverlay(g, clipB, clipB.getY(), clipB.getBottom());
 }
 
 void PianoRollEditor::RollContent::mouseDown(const juce::MouseEvent& e)
@@ -2253,14 +2291,19 @@ void PianoRollEditor::VelocityLane::paint(juce::Graphics& g)
 
     // Bar and beat lines continue through the lane so bars line up with notes.
     {
-        const int total = ed.totalSteps();
-        for (int s = 0; s <= total; s += 4)
+        const float stepPx = pps;
+        const double outSpan = (double) juce::jmax(1, ed.resolved.bars)
+                             * (double) kStepsPerBar
+                             * juce::jmax(0.25, ed.timeStretch);
+        const int last = (int) std::ceil(outSpan);
+        const auto ink = contrastLineOn(colours::rollBg());
+        for (int s = 0; s <= last; s += 4)
         {
-            const float x = (float) gutterW + ed.contentXFromStep((double) s) - viewX;
+            const float x = std::round((float) gutterW + (float) s * stepPx - viewX);
             if (x < (float) gutterW - 2.0f || x > (float) getWidth() + 2.0f) continue;
             const bool isBar = (s % kStepsPerBar) == 0;
-            g.setColour(ds::line().withAlpha(isBar ? 1.0f : 0.55f));
-            g.fillRect(isBar ? x - 1.0f : x - 0.5f, laneTop, isBar ? 2.0f : 1.0f, laneH);
+            g.setColour(ink.withAlpha(isBar ? 0.95f : 0.55f));
+            g.fillRect(x, laneTop, isBar ? 2.0f : 1.0f, laneH);
         }
     }
 

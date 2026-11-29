@@ -59,7 +59,7 @@ const ThemeTokens& themeTokens()
         p.bg, p.panel, p.rollchrome, p.ctl,
         p.hl, p.hl, p.hl.withAlpha(p.hl.getFloatAlpha() * 0.55f),
         p.tx, p.tx2, p.tx3,
-        p.panel, p.laneb, p.hl.withAlpha(p.hl.getFloatAlpha() * 0.45f),
+        ds::rollLane(false), ds::rollLane(true), p.hl.withAlpha(p.hl.getFloatAlpha() * 0.45f),
         p.note.darker(0.25f), p.hl,
         p.kw, p.kb,
         p.chrome, p.chrome, p.side, p.side,
@@ -243,13 +243,10 @@ static juce::Font makeUiFont(float pt, bool semibold)
 
 juce::Colour contrastInkOn(juce::Colour surface)
 {
-    // Relative luminance shortcut: prefer dark ink on light, light ink on dark.
-    const float L = surface.getBrightness();
-    if (L > 0.55f)
-        return juce::Colour(0xff111111);
-    if (L > 0.35f)
-        return juce::Colour(0xff1a1a1a);
-    return juce::Colour(0xfff2f2f2);
+    // Perceived brightness, not HSV value. A saturated teal or blue can have a
+    // high HSV value and still be too dark for dark type (Drag Me, lit key chips).
+    const float L = surface.getPerceivedBrightness();
+    return L > 0.62f ? juce::Colour(0xff111111) : juce::Colour(0xfff4f4f5);
 }
 
 juce::Colour contrastLineOn(juce::Colour surface)

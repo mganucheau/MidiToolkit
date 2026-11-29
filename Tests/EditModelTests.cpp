@@ -1097,3 +1097,51 @@ TEST_CASE("browse seeds a melodic key without turning octave range on", "[editmo
     CHECK(heard.notes[0].pitch == 60);
     CHECK(heard.notes[3].pitch == 84);
 }
+
+TEST_CASE("extend tiles only the note that carries it", "[editmodel]")
+{
+    auto clip = makeClip({
+        { 1, 60, 0.0, 1.0 },
+        { 2, 64, 4.0, 1.0 },
+    }, 1);
+    ClipEdit e;
+    NotePitchSettings doubled;
+    doubled.extendMult = 2;
+    e.notePitch[1] = doubled;
+    e.notePitch[2] = {};
+    const auto out = resolveClip(clip, e);
+    CHECK(out.bars == 2);
+    int low = 0;
+    int high = 0;
+    for (const auto& n : out.notes)
+    {
+        if (n.pitch == 60) ++low;
+        if (n.pitch == 64) ++high;
+    }
+    CHECK(low == 2);
+    CHECK(high == 1);
+}
+
+TEST_CASE("trim with a selection leaves the other notes in place", "[editmodel]")
+{
+    auto clip = makeClip({
+        { 1, 60, 16.0, 1.0 },
+        { 2, 64, 20.0, 1.0 },
+    }, 2);
+    ClipEdit e;
+    e.removedBars = { 0 };
+    e.trimScope = { 1 };
+    const auto out = resolveClip(clip, e);
+    const RollNote* selected = nullptr;
+    const RollNote* other = nullptr;
+    for (const auto& n : out.notes)
+    {
+        if (n.id == 1) selected = &n;
+        if (n.id == 2) other = &n;
+    }
+    REQUIRE(selected != nullptr);
+    REQUIRE(other != nullptr);
+    CHECK(selected->start == Approx(0.0));
+    CHECK(other->start == Approx(20.0));
+    CHECK(out.bars == 2);
+}

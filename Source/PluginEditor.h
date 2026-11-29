@@ -98,6 +98,10 @@ private:
     void enterFolderAtDisplay(int displayIdx);
     void enterParentFolder();
     void applyTimeStretchFromMultiplier();
+    /** 2× performs the clip in twice the time; 0.5× in half. Roll, export, and playback share it. */
+    double clipTimeStretch() const;
+    /** Piano-roll note fill: the clip's kind colour, or the theme note colour with no clip. */
+    juce::Colour rollNoteColour() const;
     void refreshEntryMeta(int index);
     void updateMiniPreview();
     MidiClip buildRenderedClip() const;

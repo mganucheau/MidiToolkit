@@ -597,3 +597,64 @@ TEST_CASE("writeFilesToZip stores every file and renames duplicates", "[editorui
 
     root.deleteRecursively();
 }
+
+TEST_CASE("piano roll key rows stay clear of the note colour", "[theme]")
+{
+    auto& t = tweaks();
+    const int app = t.appearance.load();
+    const int light = t.lightTheme.load();
+    const int dark = t.darkTheme.load();
+    const int contrast = t.contrastPct.load();
+    const auto prim = t.customPrimary.load();
+    const auto sec = t.customSecondary.load();
+    t.customPrimary.store(0);
+    t.customSecondary.store(0);
+    t.contrastPct.store(100);
+
+    auto check = [](int absoluteIndex)
+    {
+        const auto note = ds::note();
+        const auto white = ds::rollLane(false);
+        const auto black = ds::rollLane(true);
+        INFO(juce::String(themeAt(absoluteIndex).name) + " " + juce::String(absoluteIndex));
+        CHECK(white.getRed() == white.getGreen());
+        CHECK(white.getGreen() == white.getBlue());
+        CHECK(black.getRed() == black.getGreen());
+        CHECK(black.getGreen() == black.getBlue());
+        CHECK(black.getPerceivedBrightness() < white.getPerceivedBrightness() - 0.02f);
+        const float gap = std::abs(note.getPerceivedBrightness() - white.getPerceivedBrightness());
+        const float w = white.getPerceivedBrightness();
+        const bool clamped = w < 0.11f || w > 0.93f;
+        if (!clamped)
+            CHECK(gap >= 0.34f);
+    };
+
+    for (int i = 0; i < kNumThemesPerFamily; ++i)
+    {
+        t.appearance.store((int) Appearance::Light);
+        t.lightTheme.store(i);
+        check(i);
+        t.appearance.store((int) Appearance::Dark);
+        t.darkTheme.store(i);
+        check(kNumThemesPerFamily + i);
+    }
+
+    t.appearance.store(app);
+    t.lightTheme.store(light);
+    t.darkTheme.store(dark);
+    t.contrastPct.store(contrast);
+    t.customPrimary.store(prim);
+    t.customSecondary.store(sec);
+}
+
+TEST_CASE("ink flips with the fill", "[theme]")
+{
+    // HSV value would call this blue light and pick black type. Perceived
+    // brightness keeps the type light, and keeps black type on yellow.
+    const auto onBlue = contrastInkOn(juce::Colour(0xff3b82f6));
+    const auto onGold = contrastInkOn(juce::Colour(0xfffece14));
+    const auto onTeal = contrastInkOn(juce::Colour(0xff0f766e));
+    CHECK(onBlue.getPerceivedBrightness() > 0.8f);
+    CHECK(onTeal.getPerceivedBrightness() > 0.8f);
+    CHECK(onGold.getPerceivedBrightness() < 0.2f);
+}

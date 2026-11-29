@@ -85,6 +85,9 @@ inline juce::Colour stron()    { return palette().stron; }
 inline juce::Colour kw()       { return palette().kw; }
 inline juce::Colour kb()       { return palette().kb; }
 inline juce::Colour laneb()    { return palette().laneb; }
+/** Piano-roll key row. White rows are a neutral gray; black rows sit a step darker.
+    Lightness follows the theme, then shifts away from the note colour so the two stay apart. */
+juce::Colour rollLane(bool blackKey);
 inline juce::Colour beat()     { return palette().beat; }
 inline juce::Colour winbrd()   { return palette().winbrd; }
 inline juce::Colour hoverWash(){ return palette().hoverWash; }

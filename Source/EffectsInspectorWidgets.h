@@ -1075,6 +1075,8 @@ public:
     bool countSummary = false;
     /** Empty space under the chips, so the next row isn't flush with the grid. */
     int contentBottomPad = 0;
+    /** No chips lit reads as All (filter and scale key grids). */
+    bool noneMeansAll = false;
     /** 1 px edge on every chip, matching toolkit dropdowns. */
     bool outlineChips = false;
     SelectStyle selectStyle = SelectStyle::SolidPrimary;
@@ -1144,6 +1146,8 @@ public:
             }
         if (multiSelect && labels.size() > 0 && n >= labels.size())
             return "All";
+        if (noneMeansAll && n == 0)
+            return "All";
         if (countSummary)
         {
             if (n <= 0)
@@ -1161,33 +1165,38 @@ public:
         return parts.isEmpty() ? "Any" : parts.joinIntoString(", ");
     }
 
-    int filterContentPad() const
+    int filterPadL() const
     {
-        return sidebarLabelStyle ? metrics::scaled(12) : 0;
+        return sidebarLabelStyle ? kContentPadX : 0;
+    }
+
+    int filterPadR() const
+    {
+        return sidebarLabelStyle ? kContentPadR : 0;
     }
 
     int filterContentTopGap() const
     {
-        return sidebarLabelStyle ? metrics::scaled(10) : 7;
+        return sidebarLabelStyle ? 4 : 7;
     }
 
     int idealHeight() const
     {
         if (labels.isEmpty() || (collapsible && collapsed)) return headerStrip();
-        const int pad = filterContentPad();
+        const int padB = sidebarLabelStyle ? toolkitSectionPadB() : 0;
         const int top = filterContentTopGap();
         if (!fitContent)
         {
             const int rows = (labels.size() + columns - 1) / juce::jmax(1, columns);
             int h = headerStrip() + top + rows * kChipH + juce::jmax(0, rows - 1) * kChipGap;
             if (hint.isNotEmpty()) h += 4 + 14;
-            return h + juce::jmax(contentBottomPad, pad);
+            return h + juce::jmax(contentBottomPad, padB);
         }
-        const int w = juce::jmax(120, getWidth() > 10 ? getWidth() - pad * 2
+        const int w = juce::jmax(120, getWidth() > 10 ? getWidth() - filterPadL() - filterPadR()
                                     : metrics::effectsPaneWidth() - kContentPadX - kContentPadR);
         int h = headerStrip() + top + measureWrappedHeight(w);
         if (hint.isNotEmpty()) h += 4 + 14;
-        return h + juce::jmax(contentBottomPad, pad);
+        return h + juce::jmax(contentBottomPad, padB);
     }
 
     juce::String title;
@@ -1211,6 +1220,11 @@ public:
             g.drawRect(getLocalBounds().toFloat().reduced(0.5f), 1.0f);
         }
         auto header = getLocalBounds().removeFromTop(headerStrip());
+        if (sidebarLabelStyle)
+        {
+            header.removeFromLeft(8);
+            header.removeFromRight(kContentPadR);
+        }
         const juce::String titleDraw = sidebarLabelStyle ? title.toUpperCase() : title;
         if (sidebarLabelStyle)
         {
@@ -1249,6 +1263,7 @@ public:
         g.setFont(sidebarLabelStyle ? monoFontFixed(12.0f) : inspectorFont());
         const auto summary = selectedSummary();
         const bool summaryDefault = summary.equalsIgnoreCase("Any")
+            || summary.equalsIgnoreCase("All")
             || (!countSummary && !multiSelect && getSelectedIndex() == neutralIndex);
         g.setColour(summaryDefault ? ds::inkMuted() : ds::ink());
         g.drawText(summary, header, juce::Justification::centredRight, true);
@@ -1364,6 +1379,10 @@ public:
         {
             selected[(size_t) idx] = !selected[(size_t) idx];
         }
+        else if (idx < (int) selected.size() && selected[(size_t) idx])
+        {
+            selected[(size_t) idx] = false;
+        }
         else
         {
             selected.assign((size_t) labels.size(), false);
@@ -1382,7 +1401,7 @@ private:
     int headerStrip() const
     {
         if (sidebarLabelStyle && collapsible)
-            return metrics::scaled(28); // FORM-style fold header
+            return kSectionHeaderH;
         return collapsible ? 22 : kLabelH;
     }
 
@@ -1418,10 +1437,11 @@ private:
         chipBounds.assign((size_t) labels.size(), {});
         if (collapsible && collapsed)
             return;
-        const int pad = filterContentPad();
-        auto body = getLocalBounds().withTrimmedTop(headerStrip() + filterContentTopGap())
-                                    .reduced(pad, 0);
-        body.removeFromBottom(juce::jmax(contentBottomPad, pad));
+        auto body = getLocalBounds().withTrimmedTop(headerStrip() + filterContentTopGap());
+        body.removeFromLeft(filterPadL());
+        body.removeFromRight(filterPadR());
+        const int padB = sidebarLabelStyle ? toolkitSectionPadB() : 0;
+        body.removeFromBottom(juce::jmax(contentBottomPad, padB));
         if (hint.isNotEmpty())
             body.removeFromBottom(4 + 14);
         if (body.getWidth() <= 0 || labels.isEmpty())
@@ -1636,18 +1656,16 @@ public:
     int getHi() const { return hi; }
     bool isFullRange() const { return lo <= minV && hi >= maxV; }
 
-    int contentPad() const
-    {
-        return sidebarLabelStyle ? metrics::scaled(12) : 0;
-    }
+    int padL() const { return sidebarLabelStyle ? kContentPadX : 0; }
+    int padR() const { return sidebarLabelStyle ? kContentPadR : 0; }
 
     int idealHeight() const
     {
         if (collapsible && collapsed)
             return headerStrip();
-        const int pad = contentPad();
-        return headerStrip() + juce::jmax(toolkitRowGap(), pad)
-             + kHistH + 4 + kTrackH + juce::jmax(8, pad);
+        const int top = sidebarLabelStyle ? 4 : 0;
+        const int bot = sidebarLabelStyle ? toolkitSectionPadB() : 8;
+        return headerStrip() + top + kHistH + 4 + kTrackH + bot;
     }
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -1687,6 +1705,11 @@ public:
             g.drawRect(r.toFloat().reduced(0.5f), 1.0f);
         }
         auto header = r.removeFromTop(headerStrip());
+        if (sidebarLabelStyle)
+        {
+            header.removeFromLeft(8);
+            header.removeFromRight(kContentPadR);
+        }
         const juce::String labelDraw = sidebarLabelStyle ? label.toUpperCase() : label;
         if (sidebarLabelStyle)
         {
@@ -1731,10 +1754,10 @@ public:
         if (collapsible && collapsed)
             return;
 
-        const int pad = contentPad();
-        r.removeFromTop(juce::jmax(toolkitRowGap(), pad));
-        r = r.reduced(pad, 0);
-        r.removeFromBottom(pad);
+        r.removeFromTop(sidebarLabelStyle ? 4 : 0);
+        r.removeFromLeft(padL());
+        r.removeFromRight(padR());
+        r.removeFromBottom(sidebarLabelStyle ? toolkitSectionPadB() : 0);
         // Fixed hist + track so the 14px thumbs stay inside the component.
         auto hist = r.removeFromTop(kHistH).toFloat();
         const int n = juce::jmax(1, (int) bins.size());
@@ -1797,7 +1820,7 @@ private:
     int headerStrip() const
     {
         if (sidebarLabelStyle && collapsible)
-            return metrics::scaled(28); // FORM-style fold header
+            return kSectionHeaderH;
         return collapsible ? 16 : kLabelH;
     }
     enum class Thumb { None, Lo, Hi };
@@ -1805,25 +1828,23 @@ private:
 
     Thumb hitThumb(float x) const
     {
-        const float pad = (float) contentPad();
         constexpr float kThumbInset = 6.0f;
-        const float inset = pad + kThumbInset;
+        const float left = (float) padL() + kThumbInset;
         const float span = (float) juce::jmax(1, maxV - minV);
-        const float trackW = juce::jmax(1.0f, (float) getWidth() - inset * 2.0f);
-        const float xLo = inset + trackW * ((float) (lo - minV) / span);
-        const float xHi = inset + trackW * ((float) (hi - minV) / span);
+        const float trackW = juce::jmax(1.0f, (float) getWidth() - left - (float) padR() - kThumbInset);
+        const float xLo = left + trackW * ((float) (lo - minV) / span);
+        const float xHi = left + trackW * ((float) (hi - minV) / span);
         return std::abs(x - xLo) <= std::abs(x - xHi) ? Thumb::Lo : Thumb::Hi;
     }
 
     void setFromX(float x)
     {
-        const float pad = (float) contentPad();
         constexpr float kThumbInset = 6.0f;
-        const float inset = pad + kThumbInset;
-        const float trackW = juce::jmax(1.0f, (float) getWidth() - inset * 2.0f);
+        const float left = (float) padL() + kThumbInset;
+        const float trackW = juce::jmax(1.0f, (float) getWidth() - left - (float) padR() - kThumbInset);
         if (dragThumb == Thumb::None)
             return;
-        const float t = juce::jlimit(0.0f, 1.0f, (x - inset) / trackW);
+        const float t = juce::jlimit(0.0f, 1.0f, (x - left) / trackW);
         const int v = minV + (int) std::lround(t * (float) (maxV - minV));
         if (dragThumb == Thumb::Lo) setRange(juce::jmin(v, hi), hi);
         else setRange(lo, juce::jmax(v, lo));

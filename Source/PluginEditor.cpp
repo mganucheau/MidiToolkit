@@ -108,7 +108,7 @@ bool clipNameMatchesQuery(const StepClip& clip, const juce::String& trimmedQuery
 }
 
 int visibleWorkspaceWidth(bool sidebarCollapsed, bool editorOpen, bool effectsOpen, int browserW,
-                          bool generatorPane = false)
+                          bool generatorPane = false, int expandedSideW = -1)
 {
     // One editor pane. openRollMaxWidth() is twice that and doubled the default roll.
     const int rollW = editorOpen ? metrics::editorPaneWidth() : 0;
@@ -119,7 +119,8 @@ int visibleWorkspaceWidth(bool sidebarCollapsed, bool editorOpen, bool effectsOp
              + (effectsOpen ? metrics::effectsPaneWidth() : 0);
     }
     const int side = sidebarCollapsed ? metrics::sidebarRailWidth()
-                                      : metrics::sidebarExpandedWidth();
+                                      : (expandedSideW > 0 ? expandedSideW
+                                                           : metrics::sidebarExpandedWidth());
     return side
          + browserW
          + rollW
@@ -1141,7 +1142,7 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
     rollEditor.onLoopChanged = [this](double startStep, double endStep)
     {
         showScopeSettings();
-        const double stretch = 1.0 / juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+        const double stretch = clipTimeStretch();
         const double startBeat = startStep * stretch / 4.0;
         const double endBeat = endStep * stretch / 4.0;
         processorRef.previewLoopStartBeat.store(startBeat);
@@ -1221,16 +1222,34 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
                 }
             }
             auto edit = effectsInspector.getEdit();
-            if (edit.noteGroove.empty())
-                edit.noteGroove = rollEditor.currentEdit().noteGroove;
-            if (edit.noteGroove.empty() && !clipFxIsDefault(rollEditor.currentGroove()))
-                for (const auto& n : recordedClip.notes)
-                    edit.noteGroove[n.id] = noteGrooveFrom(rollEditor.currentGroove());
-            const auto stamped = noteGrooveFrom(k);
-            for (int id : rollEditor.noteIdsInScope())
-                edit.noteGroove[id] = stamped;
-            effectsInspector.setEdit(edit, juce::dontSendNotification);
-            rollEditor.setClip(recordedClip, edit, k);
+            const auto scopeIds = rollEditor.selectedNoteIds();
+            const bool scoped = !scopeIds.empty();
+            const auto previous = rollEditor.currentGroove();
+            // A host echo is the clip-wide value. Do not paint it over a selection
+            // or over notes that already keep their own groove.
+            if (applyingHostParams && (scoped || !edit.noteGroove.empty()))
+            {
+                pushPreviewToProcessor();
+                updateMiniPreview();
+                return;
+            }
+            if (scoped)
+            {
+                if (edit.noteGroove.empty())
+                    for (const auto& n : recordedClip.notes)
+                        edit.noteGroove[n.id] = noteGrooveFrom(previous);
+                const auto stamped = noteGrooveFrom(k);
+                for (int id : scopeIds)
+                    edit.noteGroove[id] = stamped;
+                effectsInspector.setEdit(edit, juce::dontSendNotification);
+                rollEditor.setClip(recordedClip, edit, previous);
+            }
+            else
+            {
+                edit.noteGroove.clear();
+                effectsInspector.setEdit(edit, juce::dontSendNotification);
+                rollEditor.setClip(recordedClip, edit, k);
+            }
             pushPreviewToProcessor();
             updateMiniPreview();
             return;
@@ -1238,21 +1257,37 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
         if (const auto* clip = selectedClip())
         {
             GrooveParams applied = k;
-            if ((processorRef.sectionLocks & toolkitLock::AnyGroove) != 0)
+            const bool locked = (processorRef.sectionLocks & toolkitLock::AnyGroove) != 0;
+            if (locked)
             {
                 captureGrooveSectionLock(k, processorRef.lockedGroove, processorRef.sectionLocks,
                                          clip->complexity);
                 applyGrooveSectionLock(processorRef.lockedGroove, applied, processorRef.sectionLocks);
             }
-            processorRef.grooveFor(clip->filePath) = applied;
+            const GrooveParams previous = processorRef.grooveFor(clip->filePath);
             auto& stored = processorRef.editFor(clip->filePath);
-            if (stored.noteGroove.empty() && !clipFxIsDefault(rollEditor.currentGroove()))
-                for (const auto& n : clip->notes)
-                    stored.noteGroove[n.id] = noteGrooveFrom(rollEditor.currentGroove());
-            const auto stamped = noteGrooveFrom(applied);
-            for (int id : rollEditor.noteIdsInScope())
-                stored.noteGroove[id] = stamped;
-            rollEditor.setClip(*clip, stored, applied);
+            const auto scopeIds = rollEditor.selectedNoteIds();
+            const bool scoped = !scopeIds.empty() && !locked;
+            if (applyingHostParams && (scoped || !stored.noteGroove.empty()))
+            {
+                // Leave the per-note map. The echo is the clip-wide groove.
+            }
+            else if (scoped)
+            {
+                if (stored.noteGroove.empty())
+                    for (const auto& n : clip->notes)
+                        stored.noteGroove[n.id] = noteGrooveFrom(previous);
+                const auto stamped = noteGrooveFrom(applied);
+                for (int id : scopeIds)
+                    stored.noteGroove[id] = stamped;
+                rollEditor.setClip(*clip, stored, previous);
+            }
+            else
+            {
+                stored.noteGroove.clear();
+                processorRef.grooveFor(clip->filePath) = applied;
+                rollEditor.setClip(*clip, stored, applied);
+            }
             pushPreviewToProcessor();
             updateMiniPreview();
         }
@@ -1277,20 +1312,39 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
         }
         if (hasRecording)
         {
-            auto next = e;
-            if (next.notePitch.empty())
-                next.notePitch = rollEditor.currentEdit().notePitch;
-            if (next.noteGroove.empty())
-                next.noteGroove = rollEditor.currentEdit().noteGroove;
-            if (next.notePitch.empty()
-                && pitchSettingsActive(capturePitchSettings(rollEditor.currentEdit())))
-                for (const auto& n : recordedClip.notes)
-                    next.notePitch[n.id] = capturePitchSettings(rollEditor.currentEdit());
-            const auto stamped = capturePitchSettings(next);
-            for (int id : rollEditor.noteIdsInScope())
-                next.notePitch[id] = stamped;
+            const ClipEdit previous = rollEditor.currentEdit();
+            const auto scopeIds = rollEditor.selectedNoteIds();
+            const bool scoped = !scopeIds.empty();
+            if (applyingHostParams && (scoped || !previous.notePitch.empty()))
+            {
+                pushPreviewToProcessor();
+                updateMiniPreview();
+                return;
+            }
+            ClipEdit next = previous;
+            next.noteGroove = previous.noteGroove;
+            next.noteTimeScale = previous.noteTimeScale;
+            if (scoped)
+            {
+                if (next.notePitch.empty())
+                    for (const auto& n : recordedClip.notes)
+                        next.notePitch[n.id] = capturePitchSettings(previous);
+                const auto stamped = capturePitchSettings(e);
+                for (int id : scopeIds)
+                    next.notePitch[id] = stamped;
+                // Keep the selection's values on the knobs. The map is what the notes use.
+                applyPitchSettings(next, stamped);
+            }
+            else
+            {
+                next = e;
+                next.noteGroove = previous.noteGroove;
+                next.noteTimeScale = previous.noteTimeScale;
+                next.notePitch.clear();
+            }
             effectsInspector.setEdit(next, juce::dontSendNotification);
-            rollEditor.setClip(recordedClip, next, effectsInspector.getGroove());
+            rollEditor.setClip(recordedClip, next,
+                               scoped ? rollEditor.currentGroove() : effectsInspector.getGroove());
             pushPreviewToProcessor();
             updateMiniPreview();
             return;
@@ -1298,21 +1352,37 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
         if (const auto* clip = selectedClip())
         {
             const ClipEdit previous = processorRef.editFor(clip->filePath);
-            ClipEdit next = e;
-            next.noteGroove = previous.noteGroove;
-            next.notePitch = previous.notePitch;
-            if (next.notePitch.empty() && pitchSettingsActive(capturePitchSettings(previous)))
-                for (const auto& n : clip->notes)
-                    next.notePitch[n.id] = capturePitchSettings(previous);
-            const auto stamped = capturePitchSettings(next);
-            for (int id : rollEditor.noteIdsInScope())
-                next.notePitch[id] = stamped;
-            processorRef.editFor(clip->filePath) = next;
-            captureLocksFromEdit(previous, next, clip);
-            rollEditor.setClip(*clip, next, selectedGroove());
-            refreshEntryMeta(selectedIdx);
-            pushPreviewToProcessor();
-            updateMiniPreview();
+            const auto scopeIds = rollEditor.selectedNoteIds();
+            const bool pitchLocked = (processorRef.sectionLocks & toolkitLock::Pitch) != 0;
+            const bool scoped = !scopeIds.empty() && !pitchLocked;
+            if (applyingHostParams && (scoped || !previous.notePitch.empty()))
+            {
+                pushPreviewToProcessor();
+                updateMiniPreview();
+            }
+            else
+            {
+                ClipEdit next = scoped ? previous : e;
+                next.noteGroove = previous.noteGroove;
+                next.noteTimeScale = previous.noteTimeScale;
+                if (scoped)
+                {
+                    if (next.notePitch.empty())
+                        for (const auto& n : clip->notes)
+                            next.notePitch[n.id] = capturePitchSettings(previous);
+                    const auto stamped = capturePitchSettings(e);
+                    for (int id : scopeIds)
+                        next.notePitch[id] = stamped;
+                }
+                else
+                    next.notePitch.clear();
+                processorRef.editFor(clip->filePath) = next;
+                captureLocksFromEdit(previous, next, clip);
+                rollEditor.setClip(*clip, next, selectedGroove());
+                refreshEntryMeta(selectedIdx);
+                pushPreviewToProcessor();
+                updateMiniPreview();
+            }
         }
         else
             pushLiveFxToProcessor();
@@ -1410,8 +1480,47 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
     };
     effectsInspector.onBpmMultiplierChanged = [this](double m)
     {
+        const auto* clip = hasRecording ? &recordedClip : selectedClip();
+        ClipEdit stored = hasRecording ? effectsInspector.getEdit()
+                                       : (clip != nullptr ? processorRef.editFor(clip->filePath) : ClipEdit{});
+        const auto scopeIds = rollEditor.selectedNoteIds();
+        const bool scoped = !scopeIds.empty();
+        // Host echo carries the clip-wide multiplier. Leave a selection, or an
+        // existing per-note map, where the user put it.
+        if (applyingHostParams && (scoped || !stored.noteTimeScale.empty()))
+            return;
+
+        if (scoped && clip != nullptr)
+        {
+            const double previous = processorRef.bpmMultiplier.load();
+            if (stored.noteTimeScale.empty())
+                for (const auto& n : clip->notes)
+                    stored.noteTimeScale[n.id] = previous;
+            for (int id : scopeIds)
+                stored.noteTimeScale[id] = m;
+            processorRef.bpmMultiplier.store(1.0);
+            if (hasRecording)
+                effectsInspector.setEdit(stored, juce::dontSendNotification);
+            else
+                processorRef.editFor(clip->filePath) = stored;
+            rollEditor.setClip(*clip, stored, hasRecording ? effectsInspector.getGroove()
+                                                           : selectedGroove());
+            applyTimeStretchFromMultiplier();
+            updateMiniPreview();
+            pushPreviewToProcessor();
+            return;
+        }
+
+        stored.noteTimeScale.clear();
+        if (hasRecording)
+            effectsInspector.setEdit(stored, juce::dontSendNotification);
+        else if (clip != nullptr)
+            processorRef.editFor(clip->filePath) = stored;
         processorRef.bpmMultiplier.store(m);
         transport.setBpmMultiplier(m);
+        if (clip != nullptr)
+            rollEditor.setClip(*clip, stored, hasRecording ? effectsInspector.getGroove()
+                                                           : selectedGroove());
         applyTimeStretchFromMultiplier();
         updateMiniPreview();
         pushLiveFxToProcessor();
@@ -1509,7 +1618,8 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
                                      processorRef.editorOpen,
                                      processorRef.effectsOpen,
                                      browserW,
-                                     leftPaneTab == 1);
+                                     leftPaneTab == 1,
+                                     sidebar.idealWidth());
         setSize(w, lastWindowH);
     }
 #else
@@ -1696,8 +1806,8 @@ void MidiToolkitEditor::darkModeSettingChanged()
         return;
     lnf.refreshColours();
     sendLookAndFeelChange();
-    rollEditor.noteColour = ds::note();
-    miniRoll.setNoteColour(ds::note());
+    rollEditor.noteColour = rollNoteColour();
+    miniRoll.setNoteColour(rollNoteColour());
     rollEditor.repaint();
     miniRoll.repaint();
     repaint();
@@ -3696,11 +3806,23 @@ void MidiToolkitEditor::enterParentFolder()
 
 void MidiToolkitEditor::applyTimeStretchFromMultiplier()
 {
-    const double mult = juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
-    const double stretch = 1.0 / mult;
-    rollEditor.setTimeStretch(stretch);
+    rollEditor.setTimeStretch(clipTimeStretch());
     if (selectedClip() != nullptr)
         pushPreviewToProcessor();
+}
+
+double MidiToolkitEditor::clipTimeStretch() const
+{
+    return juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+}
+
+juce::Colour MidiToolkitEditor::rollNoteColour() const
+{
+    if (hasRecording)
+        return kindClipColour(recordedClip.kind);
+    if (const auto* clip = selectedClip())
+        return kindClipColour(clip->kind);
+    return ds::note();
 }
 
 void MidiToolkitEditor::syncEffectsInspector()
@@ -4114,7 +4236,7 @@ void MidiToolkitEditor::finishClipSelection()
     // feels seamless. Wrap into the new clip length; synced mode already follows
     // the host and does not restart.
     {
-        const double stretch = 1.0 / juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+        const double stretch = clipTimeStretch();
         const double newLen = juce::jmax(0.25, (double) (resolved.bars * kStepsPerBar) / 4.0 * stretch);
         double beat = processorRef.freerunBeat.load();
         beat = std::fmod(beat, newLen);
@@ -4309,12 +4431,37 @@ void MidiToolkitEditor::showScopeSettings()
         applyPitchSettings(view, mixed ? NotePitchSettings{} : shown);
         effectsInspector.setEdit(view, juce::dontSendNotification);
     }
+
+    if (!edit.noteTimeScale.empty())
+    {
+        double shown = 0.0;
+        bool first = true;
+        bool mixed = false;
+        for (int id : ids)
+        {
+            double scale = 1.0;
+            if (const auto it = edit.noteTimeScale.find(id); it != edit.noteTimeScale.end())
+                scale = it->second;
+            if (first)
+            {
+                shown = scale;
+                first = false;
+            }
+            else if (std::abs(shown - scale) > 1.0e-6)
+            {
+                mixed = true;
+                break;
+            }
+        }
+        if (!mixed && shown > 0.0)
+            effectsInspector.setBpmMultiplier(shown, juce::dontSendNotification);
+    }
 }
 
 MidiClip MidiToolkitEditor::buildRenderedClip() const
 {
     // Non-destructive pipeline: resolveClip → applyGroove → velocities.
-    // bpmMultiplier stretches timing so /2 exports half-time MIDI at session tempo.
+    // 2× performs the clip in twice the time at the same tempo. 0.5× in half.
     MidiClip out;
     const auto* clip = hasRecording ? &recordedClip : selectedClip();
     if (clip == nullptr)
@@ -4328,11 +4475,25 @@ MidiClip MidiToolkitEditor::buildRenderedClip() const
                                  clip->kind, clip->root, edit.mode, scope);
     // Complexity morph can invent ±1/±2 ornaments — keep Fit to Scale honest.
     refitClipGroove(notes, edit, scope);
-    const double stretch = 1.0 / juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+    if (!edit.noteTimeScale.empty())
+    {
+        for (auto& n : notes)
+        {
+            const auto it = edit.noteTimeScale.find(n.id);
+            if (it == edit.noteTimeScale.end() || it->second <= 0.0)
+                continue;
+            n.start *= it->second;
+            n.len = std::max(0.05, n.len * it->second);
+        }
+    }
+    const double stretch = edit.noteTimeScale.empty() ? clipTimeStretch() : 1.0;
+    double lengthSteps = (double) resolved.bars * (double) kStepsPerBar;
+    for (const auto& n : notes)
+        lengthSteps = std::max(lengthSteps, n.start + n.len);
 
     out.name = clip->name;
     out.bpm = clip->bpm;
-    out.lengthBeats = (double) (resolved.bars * kStepsPerBar) / 4.0 * stretch;
+    out.lengthBeats = lengthSteps / 4.0 * stretch;
     for (const auto& n : notes)
     {
         NoteEvent ev;
@@ -4902,8 +5063,24 @@ void MidiToolkitEditor::updateMiniPreview()
         auto grooved = applyClipGroove(resolved.notes, edit, groove, recordedClip.complexity,
                                        recordedClip.kind, recordedClip.root, edit.mode, scope);
         refitClipGroove(grooved, edit, scope);
+        int bars = resolved.bars;
+        if (!edit.noteTimeScale.empty())
+        {
+            for (auto& n : grooved)
+            {
+                const auto it = edit.noteTimeScale.find(n.id);
+                if (it == edit.noteTimeScale.end() || it->second <= 0.0)
+                    continue;
+                n.start *= it->second;
+                n.len = std::max(0.05, n.len * it->second);
+            }
+            double maxEnd = 0.0;
+            for (const auto& n : grooved)
+                maxEnd = std::max(maxEnd, n.start + n.len);
+            bars = std::max(bars, (int) std::ceil(maxEnd / (double) kStepsPerBar));
+        }
         // Frame on resolved notes so invert / octave / delete refit the strip.
-        miniRoll.setNotes(grooved, resolved.bars, groove, rootPc, grooved,
+        miniRoll.setNotes(grooved, bars, groove, rootPc, grooved,
                           edit.mode, 4, edit.noteFilterMask);
         previewHeader.repaint();
         transport.setHasClip(!recordedClip.notes.empty());
@@ -4928,14 +5105,30 @@ void MidiToolkitEditor::updateMiniPreview()
     const auto scope = noteScope();
     const auto resolved = resolveClip(*clip, edit, nullptr, scope);
     const int rootPc = edit.root >= 0 ? edit.root : (clip->root >= 0 ? clip->root : 0);
-    miniRoll.setNoteColour(ds::note()); // Theme-aware notes (keys stay black/white)
+    miniRoll.setNoteColour(rollNoteColour());
     auto grooved = applyClipGroove(resolved.notes, edit, groove, clip->complexity,
                                    clip->kind, clip->root, edit.mode, scope);
     refitClipGroove(grooved, edit, scope);
+    int bars = resolved.bars;
+    if (!edit.noteTimeScale.empty())
+    {
+        for (auto& n : grooved)
+        {
+            const auto it = edit.noteTimeScale.find(n.id);
+            if (it == edit.noteTimeScale.end() || it->second <= 0.0)
+                continue;
+            n.start *= it->second;
+            n.len = std::max(0.05, n.len * it->second);
+        }
+        double maxEnd = 0.0;
+        for (const auto& n : grooved)
+            maxEnd = std::max(maxEnd, n.start + n.len);
+        bars = std::max(bars, (int) std::ceil(maxEnd / (double) kStepsPerBar));
+    }
     // Fit vertical zoom to the audible notes (±1), not the raw source pitches.
-    miniRoll.setNotes(grooved, resolved.bars, groove,
+    miniRoll.setNotes(grooved, bars, groove,
                       rootPc, grooved, edit.mode, 4, edit.noteFilterMask);
-    const double stretch = 1.0 / juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+    const double stretch = edit.noteTimeScale.empty() ? clipTimeStretch() : 1.0;
     miniRoll.setTimeStretch(stretch);
     previewHeader.repaint();
 }
@@ -5150,7 +5343,8 @@ int MidiToolkitEditor::columnWidth() const
                                  processorRef.editorOpen,
                                  processorRef.effectsOpen,
                                  browser,
-                                 leftPaneTab == 1);
+                                 leftPaneTab == 1,
+                                 sidebar.idealWidth());
 }
 
 void MidiToolkitEditor::applyWindowSize(bool snapBrowserToDefault)
@@ -5266,7 +5460,7 @@ int MidiToolkitEditor::passthroughWindowWidth() const
     }
 
     const int side = sidebar.isCollapsed() ? metrics::sidebarRailWidth()
-                                           : metrics::sidebarExpandedWidth();
+                                           : sidebar.idealWidth();
     const int browser = juce::jmax(browserContentWidth(), metrics::scaled(260));
     return side + browser
          + rollW
@@ -6284,8 +6478,8 @@ void MidiToolkitEditor::showTweaksMenu()
             persistBrowserSession();
             lnf.refreshColours();
             sendLookAndFeelChange();
-            rollEditor.noteColour = ds::note();
-            miniRoll.setNoteColour(ds::note());
+            rollEditor.noteColour = rollNoteColour();
+            miniRoll.setNoteColour(rollNoteColour());
             applyLayoutState();
             resized();
             fileList.repaintRows();
@@ -6533,7 +6727,7 @@ void MidiToolkitEditor::timerCallback()
                                           hasRecording ? effectsInspector.getEdit() : selectedEdit(),
                                           formSelectionIds());
         // Half/Double retimes notes via stretch; playhead advances at host/free rate.
-        const double stretch = 1.0 / juce::jlimit(0.25, 4.0, processorRef.bpmMultiplier.load());
+        const double stretch = clipTimeStretch();
         const double lenBeats = juce::jmax(0.25, (double) (resolved.bars * kStepsPerBar) / 4.0 * stretch);
         double loopStart = processorRef.previewLoopStartBeat.load();
         double loopEnd = processorRef.previewLoopEndBeat.load();

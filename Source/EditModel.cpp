@@ -796,7 +796,11 @@ ResolvedClip resolveClip(const StepClip& clip, const ClipEdit& e,
     out.notes.reserve(clip.notes.size());
     const int srcOct = clipReferenceOctave(clip);
     const int tgtOct = e.octave >= 0 ? juce::jlimit(0, 6, e.octave) : srcOct;
-    const int drumShift = e.drumMap ? drumKickToC1Shift(clip.notes) : 0;
+    bool anyDrum = e.drumMap;
+    if (!anyDrum)
+        for (const auto& entry : e.notePitch)
+            if (entry.second.drumMap) { anyDrum = true; break; }
+    const int drumShift = anyDrum ? drumKickToC1Shift(clip.notes) : 0;
 
     // Loop brackets live in the post-trim roll. Decide scope with that start,
     // even while the notes below still carry pre-trim positions.
@@ -845,9 +849,10 @@ ResolvedClip resolveClip(const StepClip& clip, const ClipEdit& e,
         const int useDelta = (useTgt - srcOct) * 12;
 
         int pitch = n.pitch + mv.dPitch;
-        if (e.drumMap)
+        const bool useDrum = per != nullptr ? per->drumMap : e.drumMap;
+        if (useDrum)
         {
-            // Whole kit moves together. Scale, octave, and the key filter stay off.
+            // Kit shift for this note. Scale, octave, and the key filter stay off.
             pitch += drumShift;
         }
         else if (hit)
@@ -1041,9 +1046,15 @@ ResolvedClip resolveClip(const StepClip& clip, const ClipEdit& e,
     int bars = clip.bars;
     if (!removed.empty())
     {
+        const bool subset = !e.trimScope.empty();
         for (auto& r : out.notes)
+        {
+            if (subset && e.trimScope.count(r.id) == 0)
+                continue;
             r.start = remapStepAfterRemovingBars(r.start, removed);
-        bars = clip.bars - (int) removed.size();
+        }
+        if (!subset)
+            bars = clip.bars - (int) removed.size();
     }
     out.bars = std::max(1, bars);
 
@@ -1125,21 +1136,38 @@ ResolvedClip resolveClip(const StepClip& clip, const ClipEdit& e,
         }
     }
 
-    // Extend: tile the resolved clip so delays can evolve past the file length.
-    const int mult = (e.extendMult == 2 || e.extendMult == 4 || e.extendMult == 8)
-                   ? e.extendMult : 1;
-    if (mult > 1 && !out.notes.empty())
+    // Extend: tile notes so delays can evolve past the file length.
+    // A per-note stamp tiles only that note. With no stamps, the clip multiplier tiles everyone.
+    const int globalMult = (e.extendMult == 2 || e.extendMult == 4 || e.extendMult == 8)
+                         ? e.extendMult : 1;
+    auto extendOf = [&](int id) -> int
+    {
+        if (e.notePitch.empty())
+            return globalMult;
+        const auto it = e.notePitch.find(id);
+        if (it == e.notePitch.end())
+            return 1;
+        const int m = it->second.extendMult;
+        return (m == 2 || m == 4 || m == 8) ? m : 1;
+    };
+    int maxMult = 1;
+    for (const auto& n : out.notes)
+        maxMult = std::max(maxMult, extendOf(n.id));
+    if (maxMult > 1 && !out.notes.empty())
     {
         const double loopSteps = (double) out.bars * (double) kStepsPerBar;
         int maxId = 0;
         for (const auto& n : out.notes)
             maxId = std::max(maxId, n.id);
-        std::vector<RollNote> tiled = out.notes;
-        tiled.reserve(out.notes.size() * (size_t) mult);
-        for (int rep = 1; rep < mult; ++rep)
+        const auto source = out.notes;
+        std::vector<RollNote> tiled = source;
+        tiled.reserve(source.size() * (size_t) maxMult);
+        for (int rep = 1; rep < maxMult; ++rep)
         {
-            for (const auto& n : out.notes)
+            for (const auto& n : source)
             {
+                if (extendOf(n.id) <= rep)
+                    continue;
                 RollNote c = n;
                 c.id = ++maxId;
                 c.start = n.start + loopSteps * (double) rep;
@@ -1148,7 +1176,7 @@ ResolvedClip resolveClip(const StepClip& clip, const ClipEdit& e,
             }
         }
         out.notes = std::move(tiled);
-        out.bars *= mult;
+        out.bars *= maxMult;
     }
 
     return out;

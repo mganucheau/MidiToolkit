@@ -409,7 +409,7 @@ void MidiToolkitProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     }
     wasSounding_ = true;
 
-    // Half/Double retimes notes via stretch only — playhead rate stays host/free tempo.
+    // 2× lengthens the notes; the playhead still advances at host/free tempo.
     double bpm = synced ? hostBpm.load() : freeBpm.load();
     double beatPos = synced ? hostBeatPos.load() : freerunBeat.load();
     if (bpm <= 0.0) bpm = 120.0;
@@ -542,7 +542,7 @@ void MidiToolkitProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         {
             // Map host (or session/host-loop) phase into the clip, then into
             // the piano-roll loop region so handles define the looping length.
-            // Half/Double stretches notes only — phase follows host/free tempo.
+            // 2× lengthens the notes — phase follows host/free tempo.
             double phase = beatPos;
             if (hostLoopActive.load())
             {
@@ -1167,6 +1167,13 @@ void MidiToolkitProcessor::getStateInformation(juce::MemoryBlock& dest)
             for (int b : edit.removedBars)
                 parts.add(juce::String(b));
             e->setAttribute("removedBars", parts.joinIntoString(","));
+            if (!edit.trimScope.empty())
+            {
+                juce::StringArray ids;
+                for (int id : edit.trimScope)
+                    ids.add(juce::String(id));
+                e->setAttribute("trimScope", ids.joinIntoString(","));
+            }
         }
         else if (edit.legacyTrimLead > 0 || edit.legacyTrimTail > 0)
         {
@@ -1714,6 +1721,10 @@ void MidiToolkitProcessor::setStateInformation(const void* data, int sizeInBytes
                         std::sort(e.removedBars.begin(), e.removedBars.end());
                         e.removedBars.erase(std::unique(e.removedBars.begin(), e.removedBars.end()),
                                             e.removedBars.end());
+                        const auto scopeAttr = child->getStringAttribute("trimScope");
+                        for (const auto& part : juce::StringArray::fromTokens(scopeAttr, ",", ""))
+                            if (part.isNotEmpty())
+                                e.trimScope.insert(part.getIntValue());
                     }
                     else
                     {

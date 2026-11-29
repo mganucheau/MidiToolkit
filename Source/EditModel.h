@@ -307,6 +307,8 @@ struct NotePitchSettings
     NoteFilterType noteFilterType = NoteFilterType::Off;
     /** Map the kit so the kick lands on C1. Pitch and scale are bypassed. */
     bool drumMap = false;
+    /** Playback length multiplier for this note: 1, 2, 4, or 8. */
+    int extendMult = 1;
 
     bool operator==(const NotePitchSettings& o) const
     {
@@ -317,7 +319,7 @@ struct NotePitchSettings
             && fitScale == o.fitScale && mapToRoot == o.mapToRoot
             && root == o.root && mode == o.mode
             && noteFilterMask == o.noteFilterMask && noteFilterType == o.noteFilterType
-            && drumMap == o.drumMap;
+            && drumMap == o.drumMap && extendMult == o.extendMult;
     }
 };
 
@@ -356,6 +358,8 @@ struct ClipEdit
     /** Empty bars removed by Trim (any position, including middle gaps).
         Sorted ascending. Legacy trimLead/trimTail are migrated on load. */
     std::vector<int> removedBars;
+    /** When non-empty, Trim shifts only these notes and leaves the clip length. */
+    std::set<int> trimScope;
     /** Session-load only: old trimLead/trimTail until resolve has clip.bars. */
     int legacyTrimLead = 0;
     int legacyTrimTail = 0;
@@ -367,6 +371,8 @@ struct ClipEdit
     std::map<int, NoteGroove> noteGroove;
     /** Pitch/form settings stamped the same way. Empty keeps the global edit. */
     std::map<int, NotePitchSettings> notePitch;
+    /** Per-note Time multiplier. Empty keeps the clip-wide bpm multiplier. */
+    std::map<int, double> noteTimeScale;
 
     bool hasTrim() const
     {
@@ -407,6 +413,7 @@ struct ClipEdit
     void clearTrim()
     {
         removedBars.clear();
+        trimScope.clear();
         legacyTrimLead = 0;
         legacyTrimTail = 0;
     }
@@ -430,6 +437,7 @@ inline NotePitchSettings capturePitchSettings(const ClipEdit& e)
     s.noteFilterMask = e.noteFilterMask;
     s.noteFilterType = e.noteFilterType;
     s.drumMap = e.drumMap;
+    s.extendMult = e.extendMult;
     return s;
 }
 
@@ -450,6 +458,7 @@ inline void applyPitchSettings(ClipEdit& e, const NotePitchSettings& s)
     e.noteFilterMask = s.noteFilterMask;
     e.noteFilterType = s.noteFilterType;
     e.drumMap = s.drumMap;
+    e.extendMult = s.extendMult;
 }
 
 inline bool pitchSettingsActive(const NotePitchSettings& s)

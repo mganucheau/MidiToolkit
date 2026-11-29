@@ -107,11 +107,12 @@ FavoritesSidebar::FilterPanel::FilterPanel()
     keyGrid.outlineChips = true;
     keyGrid.selectStyle = fx::ChipGrid::SelectStyle::SolidPrimary;
     keyGrid.collapsible = true;
-    keyGrid.collapsed = false;
+    keyGrid.collapsed = true;
+    keyGrid.noneMeansAll = true;
     keyGrid.contentBottomPad = 7;
     wireCollapse(keyGrid);
     keyGrid.setItems(keys);
-    keyGrid.setSelectedMask(allKeyMask(), juce::dontSendNotification);
+    keyGrid.setSelectedMask(0, juce::dontSendNotification);
     keyGrid.onChange = [this]
     {
         applyShowChangedVisibility();
@@ -131,7 +132,7 @@ FavoritesSidebar::FilterPanel::FilterPanel()
     kindGrid.selectStyle = fx::ChipGrid::SelectStyle::Accent;
     kindGrid.countSummary = true;
     kindGrid.collapsible = true;
-    kindGrid.collapsed = false;
+    kindGrid.collapsed = true;
     kindGrid.contentBottomPad = 7;
     wireCollapse(kindGrid);
     kindGrid.setItems(kinds);
@@ -181,7 +182,6 @@ FavoritesSidebar::FilterPanel::FilterPanel()
         };
         addAndMakeVisible(*range);
     }
-    bpmRange.collapsed = false;
     bpmRange.setTooltip("Filter by tempo (BPM)");
     barsRange.setTooltip("Filter by length in bars");
     complexityRange.setTooltip("Filter by complexity score");
@@ -333,7 +333,10 @@ bool FavoritesSidebar::FilterPanel::sectionIsChanged(const fx::ChipGrid& g) cons
         return (uint8_t) g.getSelectedMask() != all;
     }
     if (&g == &keyGrid)
-        return g.getSelectedMask() != allKeyMask();
+    {
+        const auto m = g.getSelectedMask();
+        return m != 0 && m != allKeyMask();
+    }
     return g.getSelectedMask() != 0;
 }
 
@@ -557,8 +560,6 @@ void FavoritesSidebar::FilterPanel::loadFrom(const BrowserSearch& s)
     uint16_t mask = s.keyMask;
     if (mask == 0 && s.keyRoot >= 0 && s.keyRoot < 12)
         mask = (uint16_t) (1u << s.keyRoot);
-    else if (mask == 0)
-        mask = allKeyMask();
     keyGrid.setSelectedMask(mask, juce::dontSendNotification);
     {
         const uint8_t all = (uint8_t) ((1u << kNumClipKinds) - 1);
@@ -575,7 +576,7 @@ void FavoritesSidebar::FilterPanel::resetFilters()
     bpmRange.setRange(40, 240, juce::dontSendNotification);
     barsRange.setRange(1, 64, juce::dontSendNotification);
     complexityRange.setRange(0, 100, juce::dontSendNotification);
-    keyGrid.setSelectedMask(allKeyMask(), juce::dontSendNotification);
+    keyGrid.setSelectedMask(0, juce::dontSendNotification);
     kindGrid.setSelectedMask((uint16_t) ((1u << kNumClipKinds) - 1), juce::dontSendNotification);
     timeSigGrid.setSelectedMask(0, juce::dontSendNotification);
     hideDuplicates = true;
@@ -1087,8 +1088,14 @@ void FavoritesSidebar::setIncludeSubdirs(bool on)
 
 void FavoritesSidebar::setCurrentClipCount(int n)
 {
-    currentClipCount = juce::jmax(0, n);
+    n = juce::jmax(0, n);
+    if (n == currentClipCount)
+        return;
+    const int before = idealWidth();
+    currentClipCount = n;
     repaint();
+    if (idealWidth() != before)
+        notifyHeightChanged();
 }
 
 void FavoritesSidebar::setStarredCount(int n)
@@ -1361,7 +1368,41 @@ int FavoritesSidebar::idealWidth() const
 {
     if (collapsed)
         return metrics::sidebarRailWidth();
-    return metrics::sidebarExpandedWidth();
+    const int minW = metrics::sidebarExpandedWidth();
+    // Leading gutter, icon column, gaps, trailing gutter, and the hover remove mark.
+    const int chrome = sidebarRowPadX() + metrics::scaled(8) + sidebarIconCol()
+                     + sidebarRowIconGap() + sidebarRowPadX() + 14 + 8;
+    const auto nameFont = ds::font(ds::Type::Body).withStyle(juce::Font::bold);
+    const auto countFont = uiFontFixed(12.0f, false);
+    int need = minW;
+    auto consider = [&](const juce::String& label, const juce::String& count)
+    {
+        if (label.isEmpty() && count.isEmpty())
+            return;
+        float w = juce::GlyphArrangement::getStringWidth(nameFont, label);
+        if (count.isNotEmpty())
+            w += 8.0f + juce::GlyphArrangement::getStringWidth(countFont, count);
+        need = juce::jmax(need, chrome + (int) std::ceil(w));
+    };
+    consider("Open", {});
+    consider("Import Session", {});
+    for (const auto& path : dirs)
+    {
+        const juce::File dir(path);
+        const auto name = dir.getFileName().isNotEmpty() ? dir.getFileName() : path;
+        const bool showCount = path == active && currentClipCount > 0;
+        consider(name, showCount ? juce::String(currentClipCount) : juce::String());
+    }
+    for (const auto& search : savedSearches)
+    {
+        const auto name = search.name.isNotEmpty() ? search.name
+                        : search.search.query.isNotEmpty() ? search.search.query
+                                                           : juce::String("Search");
+        const int n = (int) search.resultPaths.size();
+        consider(name, n > 0 ? juce::String(n) : juce::String());
+    }
+    const int cap = metrics::scaled(520);
+    return juce::jlimit(minW, juce::jmax(minW, cap), need);
 }
 
 void FavoritesSidebar::setExpandedWidth(int w)
@@ -4975,8 +5016,10 @@ void KindGridView::paint(juce::Graphics& g)
                     // Levels: kind-tinted cell (kind hue at 10% over surface), ink text.
                     // Selected = violet tint + 1.5px violet border; playing = success bar.
                     g.setColour(isSel ? ds::selsoft()
-                                      : ds::surface200().overlaidWith(clipCol.withAlpha(0.10f)));
+                                      : ds::surface200().overlaidWith(clipCol.withAlpha(0.38f)));
                     g.fillRect(inner);
+                    g.setColour(clipCol);
+                    g.fillRect(inner.getX(), inner.getY(), 3, inner.getHeight());
 
                     if (isPlayingSel)
                     {

@@ -428,8 +428,8 @@ namespace colours {
     inline juce::Colour accentLine()    { return ds::acc().withAlpha(0.40f); }
     inline juce::Colour accentBright()  { return ds::note(); }
 
-    inline juce::Colour rollBg()        { return ds::panel(); }
-    inline juce::Colour rollShade()     { return ds::laneb(); }
+    inline juce::Colour rollBg()        { return ds::rollLane(false); }
+    inline juce::Colour rollShade()     { return ds::rollLane(true); }
     inline juce::Colour rollRowline()   { return ds::hl().withAlpha(ds::hl().getFloatAlpha() * 0.45f); }
     inline juce::Colour rollNoteEdge()  { return ds::note().darker(0.25f); }
     inline juce::Colour rollGhost()     { return ds::hl(); }

@@ -161,7 +161,7 @@ EffectsInspector::EffectsInspector()
     complexitySl.setTooltip("Simplify or enrich the line: passing tones and syncopation, or fewer of them. Stays in the same register");
     variationsSl.setTooltip("Cycle alternate slight takes of the clip");
     revoiceSl.setTooltip("Reorder the scale degrees across the same rhythms. Off keeps the original notes");
-    tempoPopup.setTooltip("Halve or double playback tempo vs the clip / host");
+    tempoPopup.setTooltip("Perform the clip in half or double the time. The piano roll follows.");
     delayTimePopup.setTooltip("Delay tap spacing");
     delayAmountSl.setTooltip("How loud delayed repeats are");
     delayFeedbackSl.setTooltip("How many delay repeats and how long they decay");
@@ -402,7 +402,8 @@ EffectsInspector::EffectsInspector()
     keyGrid.outlineChips = true;
     keyGrid.multiSelect = false;
     keyGrid.setItems(keys);
-    keyGrid.setSelectedIndex(0, juce::dontSendNotification);
+    keyGrid.noneMeansAll = true;
+    keyGrid.setSelectedIndex(-1, juce::dontSendNotification);
     // Hover a candidate key: how sure the clip is about it, and the mode to try.
     keyGrid.hoverTip = [this](int root) -> juce::String
     {
@@ -1653,7 +1654,7 @@ void EffectsInspector::setEdit(const ClipEdit& e, juce::NotificationType)
     reverseSwitch.setToggleState(e.reverse, juce::dontSendNotification);
     invertSwitch.setToggleState(e.invert, juce::dontSendNotification);
     keyGrid.setCandidateMask(candidateKeyMask);
-    keyGrid.setSelectedIndex(e.root >= 0 ? e.root : 0, juce::dontSendNotification);
+    keyGrid.setSelectedIndex(e.root, juce::dontSendNotification);
     modePopup.setIndex((int) e.mode, juce::dontSendNotification);
     fitSwitch.setToggleState(e.fitScale, juce::dontSendNotification);
     mapSwitch.setToggleState(e.mapToRoot, juce::dontSendNotification);

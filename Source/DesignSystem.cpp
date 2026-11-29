@@ -282,6 +282,43 @@ juce::Colour themedPrimaryColour()
 }
 } // namespace
 
+juce::Colour rollLane(bool blackKey)
+{
+    // Ableton's piano roll (measured): white-key rows #626262, black-key rows #595959,
+    // notes a saturated colour about 0.38 perceived-brightness away. Rows stay gray
+    // so they never share the note hue. The black-key step is the larger of that
+    // 9% darkening and a 0.035 absolute drop, which is the #62 → #59 gap.
+    const auto surface = palette().panel;
+    const auto note = palette().note;
+    const float notePb = note.getPerceivedBrightness();
+    float rowPb = surface.getPerceivedBrightness();
+    constexpr float minGap = 0.36f;
+    if (std::abs(notePb - rowPb) < minGap)
+    {
+        const float darker = notePb - minGap;
+        const float lighter = notePb + minGap;
+        const bool preferDark = surface.getPerceivedBrightness() < 0.5f;
+        if (preferDark)
+            rowPb = darker >= 0.10f ? darker : lighter;
+        else
+            rowPb = lighter <= 0.94f ? lighter : darker;
+        rowPb = juce::jlimit(0.10f, 0.94f, rowPb);
+    }
+    // Near-black surfaces have no room for a darker black-key row. Lift the pair
+    // by the same 9-level step so the stripe still shows and the note stays clear.
+    if (juce::jmin(rowPb - 0.035f, rowPb * 0.91f) < 0.02f)
+    {
+        const float lifted = 0.055f;
+        if (std::abs(notePb - lifted) >= minGap
+            || std::abs(notePb - lifted) >= std::abs(notePb - rowPb))
+            rowPb = juce::jmax(rowPb, lifted);
+    }
+    if (blackKey)
+        rowPb = juce::jmax(0.0f, juce::jmin(rowPb - 0.035f, rowPb * 0.91f));
+    const auto c = (juce::uint8) juce::roundToInt(juce::jlimit(0.0f, 1.0f, rowPb) * 255.0f);
+    return juce::Colour(c, c, c);
+}
+
 // Surfaces / ink follow the active theme palette (classic tint or skill-pack).
 juce::Colour surface000() { return palette().bg; }
 juce::Colour surface100() { return palette().side; }

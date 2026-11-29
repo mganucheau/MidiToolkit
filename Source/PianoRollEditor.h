@@ -42,7 +42,7 @@ public:
     void setNoteColour(juce::Colour c) { noteColour = c; repaint(); }
     void setShowVelocity(bool on) { showVelocity = on; repaint(); }
     bool isShowingVelocity() const { return showVelocity; }
-    void lookAndFeelChanged() override { noteColour = ds::note(); repaint(); }
+    void lookAndFeelChanged() override { repaint(); }
     /** 0..1 position of the playhead through the (stretched) clip. */
     double playheadFraction() const;
     static constexpr int kRulerH = 14;
@@ -86,7 +86,7 @@ public:
     void paintOverChildren(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     bool keyPressed(const juce::KeyPress&) override;
-    void lookAndFeelChanged() override { noteColour = ds::note(); repaint(); }
+    void lookAndFeelChanged() override;
 
     /** Feed the selected clip + its edit + groove. The editor never mutates
         the clip; user actions come back through the callbacks. */
@@ -109,7 +109,7 @@ public:
                       double loopEndStep);
     void setPlayheadStep(double step, bool playing);
     void setLockActive(bool locked);
-    void setTimeStretch(double stretch);   // 1/bpmMultiplier — stretches roll + export view
+    void setTimeStretch(double stretch);   // 2× draws and plays the clip in twice the time
     void setScalePlacement(ScalePlacement placement);
     bool hasSelection() const { return !selection.empty(); }
     const std::set<int>& selectedNoteIds() const { return selection; }
