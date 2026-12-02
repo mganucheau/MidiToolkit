@@ -1078,7 +1078,7 @@ EffectsInspector::EffectsInspector()
         setEdit(edit, juce::dontSendNotification);
         notifyEdit();
     };
-    scaleSec.onLockToggle = [this] { toggleSectionLock(toolkitLock::Pitch); };
+    scaleSec.onLockToggle = [this] { toggleSectionLock(toolkitLock::Scale); };
 
     formSec.onReset = [this] { resetFormSection(); };
     formSec.onLockToggle = [this] { toggleSectionLock(toolkitLock::Effects); };
@@ -1107,9 +1107,8 @@ EffectsInspector::EffectsInspector()
         sec->onDragMove = [this](int screenY) { moveSectionDrag(screenY); };
         sec->onDragEnd = [this] { endSectionDrag(); };
     }
-    // Levels mockup default: Playback + Timing open; other transform sections folded.
-    playback.setOpen(true);
-    timing.setOpen(true);
+    playback.setOpen(false);
+    timing.setOpen(false);
     performance.setOpen(false);
     pitchSec.setOpen(false);
     scaleSec.setOpen(false);
@@ -1242,7 +1241,7 @@ void EffectsInspector::setSectionLocks(uint32_t locks)
     timing.setLocked((sectionLocks & toolkitLock::Timing) != 0);
     performance.setLocked((sectionLocks & toolkitLock::Performance) != 0);
     pitchSec.setLocked((sectionLocks & toolkitLock::Pitch) != 0);
-    scaleSec.setLocked((sectionLocks & toolkitLock::Pitch) != 0);
+    scaleSec.setLocked((sectionLocks & toolkitLock::Scale) != 0);
     formSec.setLocked((sectionLocks & toolkitLock::Effects) != 0);
     effectsSec.setLocked((sectionLocks & toolkitLock::Effects) != 0);
     refreshHeaderLockButton();
@@ -1278,8 +1277,14 @@ void EffectsInspector::resetUnlockedSections()
         resetPerformanceSection();
     if ((sectionLocks & toolkitLock::Pitch) == 0)
     {
+        const int extend = edit.extendMult;
         resetPitchEditFields();
+        edit.extendMult = extend;
+    }
+    if ((sectionLocks & toolkitLock::Scale) == 0)
         resetScaleEditFields();
+    if ((sectionLocks & (toolkitLock::Pitch | toolkitLock::Scale)) != (toolkitLock::Pitch | toolkitLock::Scale))
+    {
         setEdit(edit, juce::dontSendNotification);
         notifyEdit();
     }

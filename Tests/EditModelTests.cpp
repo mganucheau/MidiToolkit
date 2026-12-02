@@ -487,10 +487,14 @@ TEST_CASE("applyPitchLock copies pitch fields, preserves moves and trim", "[edit
 
     applyPitchLock(locked, target);
     CHECK(target.octave == 1);
+    CHECK_FALSE(target.fitScale);
+    CHECK(target.root == 9);
+    applyScaleLock(locked, target);
     CHECK(target.fitScale);
     CHECK(target.mapToRoot);
     CHECK(target.root == 0);
     CHECK(target.mode == Mode::Aeolian);
+    CHECK(target.octave == 1);
     CHECK(target.moves.at(7).dPitch == 2);    // per-note moves untouched
     CHECK(target.moves.at(7).dStep == -4);
     CHECK(target.removedBars == std::vector<int>{ 0 });  // trim untouched

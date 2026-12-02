@@ -573,6 +573,10 @@ void applyPitchLock(const ClipEdit& locked, ClipEdit& target)
     target.pitchInput = locked.pitchInput;
     target.octaveRange = locked.octaveRange;
     target.outsideRange = locked.outsideRange;
+}
+
+void applyScaleLock(const ClipEdit& locked, ClipEdit& target)
+{
     target.pitchMin = locked.pitchMin;
     target.pitchMax = locked.pitchMax;
     target.fitScale = locked.fitScale;

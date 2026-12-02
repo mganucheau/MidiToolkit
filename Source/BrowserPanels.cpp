@@ -1390,8 +1390,7 @@ int FavoritesSidebar::idealWidth() const
     {
         const juce::File dir(path);
         const auto name = dir.getFileName().isNotEmpty() ? dir.getFileName() : path;
-        const bool showCount = path == active && currentClipCount > 0;
-        consider(name, showCount ? juce::String(currentClipCount) : juce::String());
+        consider(name, {});
     }
     for (const auto& search : savedSearches)
     {
@@ -2112,18 +2111,6 @@ void FavoritesSidebar::paintFolderCard(juce::Graphics& g)
 
     auto nameR = folderCardBounds;
     nameR.removeFromLeft(juce::jmax(starBounds.getWidth(), metrics::scaled(22)) + 4);
-    if (currentClipCount > 0)
-    {
-        // Mockup: plain muted count, not a pill.
-        const auto txt = juce::String(currentClipCount);
-        const auto bf = uiFontFixed(12.0f, false);
-        const float tw = juce::GlyphArrangement::getStringWidth(bf, txt);
-        auto countR = nameR.removeFromRight((int) std::ceil(tw) + 2);
-        g.setColour(ds::inkMuted());
-        g.setFont(bf);
-        g.drawText(txt, countR, juce::Justification::centredRight, false);
-        nameR.removeFromRight(6);
-    }
     g.setColour(ds::ink());
     g.setFont(uiFontFixed(kSectionTitlePt, false));
     g.drawText(name, nameR, juce::Justification::centredLeft, true);
@@ -2257,9 +2244,7 @@ void FavoritesSidebar::paintRow(juce::Graphics& g, int rowIdx, const juce::Recta
 
     // Mockup: muted plain count on the trailing edge (no pill).
     int badgeN = 0;
-    if (row.kind == RowKind::SavedDir && dirs[row.index] == active && currentClipCount > 0)
-        badgeN = currentClipCount;
-    else if (row.kind == RowKind::SavedSearch)
+    if (row.kind == RowKind::SavedSearch)
         badgeN = (int) savedSearches[(size_t) row.index].resultPaths.size();
     if (badgeN > 0)
     {
@@ -2399,6 +2384,7 @@ void FileListPanel::setEmptyHint(const juce::String& hint)
 void FileListPanel::setEntries(std::vector<FileListEntry> e)
 {
     entries = std::move(e);
+    cachedFitNamePx = -1;
     metaWidthsDirty = true;
     selected = juce::jlimit(-1, (int) entries.size() - 1, selected);
     selectedEntries.clear();
@@ -2607,6 +2593,7 @@ bool fileListEntryComesBefore(const FileListEntry& a, const FileListEntry& b,
 void FileListPanel::setEntriesInOrder(std::vector<FileListEntry> e, std::vector<int> order)
 {
     entries = std::move(e);
+    cachedFitNamePx = -1;
     metaWidthsDirty = true;
     selected = juce::jlimit(-1, (int) entries.size() - 1, selected);
     selectedEntries.clear();
@@ -2970,15 +2957,34 @@ bool FileListPanel::anyMetaColumnVisible() const
         || columnsVisible.timeSig || columnsVisible.notes;
 }
 
+int FileListPanel::fittedNameColumnPx() const
+{
+    if (cachedFitNamePx >= 0)
+        return cachedFitNamePx;
+    const auto font = ds::font(ds::Type::Body).withStyle(juce::Font::bold);
+    float maxText = juce::GlyphArrangement::getStringWidth(font, "NAME");
+    constexpr int kMeasureCap = 400;
+    const int n = (int) entries.size();
+    const int step = n > kMeasureCap ? juce::jmax(1, n / kMeasureCap) : 1;
+    for (int i = 0; i < n; i += step)
+        if (entries[(size_t) i].name.isNotEmpty())
+            maxText = juce::jmax(maxText,
+                                 juce::GlyphArrangement::getStringWidth(font, entries[(size_t) i].name));
+    // Star, gap, and the same side inset splitRowColumns removes.
+    const int chrome = metrics::scaled(8) * 2 + metrics::scaled(kIconW) + metrics::scaled(6) + 18;
+    const int px = chrome + (int) std::ceil(maxText);
+    cachedFitNamePx = juce::jlimit(metrics::scaled(kNameWMin), metrics::scaled(480), px);
+    return cachedFitNamePx;
+}
+
 int FileListPanel::totalContentWidth() const
 {
-    // Name-only (or folders-only): fill the viewport — don't leave a stub Name width.
+    const int pad = metrics::scaled(8) * 2;
+    // Name only: the pane is the name column. Metas keep a floor so one
+    // narrow column does not collapse the browser.
     if (foldersOnly() || !anyMetaColumnVisible())
-        return juce::jmax(metrics::fileTableWidth(),
-                          viewport.getMaximumVisibleWidth() > 0
-                              ? viewport.getMaximumVisibleWidth()
-                              : getWidth());
-    int w = metrics::scaled(8) * 2 + metrics::scaled(nameColumnW);
+        return fittedNameColumnPx();
+    int w = pad + metrics::scaled(nameColumnW);
     if (columnsVisible.key)        w += metaColumnPx(SortColumn::Key);
     if (columnsVisible.tempo)      w += metaColumnPx(SortColumn::Tempo);
     if (columnsVisible.bars)       w += metaColumnPx(SortColumn::Bars);
@@ -2987,7 +2993,7 @@ int FileListPanel::totalContentWidth() const
     if (columnsVisible.difNotes)   w += metaColumnPx(SortColumn::DifNotes);
     if (columnsVisible.timeSig)    w += metaColumnPx(SortColumn::TimeSig);
     if (columnsVisible.notes)      w += metaColumnPx(SortColumn::Notes);
-    return w;
+    return juce::jmax(w, metrics::fileTableWidth());
 }
 
 void FileListPanel::setNameColumnWidth(int logicalW)
@@ -3220,7 +3226,18 @@ FileListPanel::ColumnRects FileListPanel::splitRowColumns(juce::Rectangle<int> r
         cols.name = row;
         return cols;
     }
-    cols.name = row.removeFromLeft(metrics::scaled(nameColumnW));
+    int meta = 0;
+    if (columnsVisible.key)        meta += metaColumnPx(SortColumn::Key);
+    if (columnsVisible.tempo)      meta += metaColumnPx(SortColumn::Tempo);
+    if (columnsVisible.bars)       meta += metaColumnPx(SortColumn::Bars);
+    if (columnsVisible.kind)       meta += metaColumnPx(SortColumn::Kind);
+    if (columnsVisible.complexity) meta += metaColumnPx(SortColumn::Complexity);
+    if (columnsVisible.difNotes)   meta += metaColumnPx(SortColumn::DifNotes);
+    if (columnsVisible.timeSig)    meta += metaColumnPx(SortColumn::TimeSig);
+    if (columnsVisible.notes)      meta += metaColumnPx(SortColumn::Notes);
+    // Extra width stays in the name column, to the left of the meta columns.
+    const int nameW = juce::jmax(0, row.getWidth() - meta);
+    cols.name = row.removeFromLeft(nameW);
     if (columnsVisible.key)
         cols.key = row.removeFromLeft(metaColumnPx(SortColumn::Key));
     if (columnsVisible.tempo)
@@ -3237,9 +3254,6 @@ FileListPanel::ColumnRects FileListPanel::splitRowColumns(juce::Rectangle<int> r
         cols.timeSig = row.removeFromLeft(metaColumnPx(SortColumn::TimeSig));
     if (columnsVisible.notes)
         cols.notes = row.removeFromLeft(metaColumnPx(SortColumn::Notes));
-    // Leftover width after metas goes to Name so long titles aren't clipped early.
-    if (row.getWidth() > 0)
-        cols.name.setRight(cols.name.getRight() + row.getWidth());
     return cols;
 }
 

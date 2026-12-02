@@ -689,6 +689,8 @@ private:
     bool sortAscending = true;
     BrowserColumnVisibility columnsVisible;
     int nameColumnW = kNameWDefault;
+    mutable int cachedFitNamePx = -1;
+    int fittedNameColumnPx() const;
     bool resizingNameColumn = false;
     int nameResizeStartScreenX = 0;
     int nameResizeStartW = kNameWDefault;

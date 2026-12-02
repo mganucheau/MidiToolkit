@@ -151,15 +151,18 @@ BrowserSearch searchScanKey(const BrowserSearch& s)
 void capturePitchLockTemplate(const ClipEdit& src, const StepClip* clip, ClipEdit& lockedOut)
 {
     ClipEdit absolute = src;
-    if (clip != nullptr)
-    {
-        if (absolute.octave < 0)
-            absolute.octave = clipReferenceOctave(*clip);
-        // -1 displays as the first key chip but still follows each file's analysis.
-        if (absolute.root < 0)
-            absolute.root = analyseClipScale(*clip).primaryRoot;
-    }
+    if (clip != nullptr && absolute.octave < 0)
+        absolute.octave = clipReferenceOctave(*clip);
     applyPitchLock(absolute, lockedOut);
+}
+
+/** Scale lock stores an absolute key. Root -1 still follows each file's analysis. */
+void captureScaleLockTemplate(const ClipEdit& src, const StepClip* clip, ClipEdit& lockedOut)
+{
+    ClipEdit absolute = src;
+    if (clip != nullptr && absolute.root < 0)
+        absolute.root = analyseClipScale(*clip).primaryRoot;
+    applyScaleLock(absolute, lockedOut);
 }
 
 /** Non-mutating dedupe: returns primary path -> all locations; hiddenPaths are non-primaries.
@@ -1354,7 +1357,8 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
             const ClipEdit previous = processorRef.editFor(clip->filePath);
             const auto scopeIds = rollEditor.selectedNoteIds();
             const bool pitchLocked = (processorRef.sectionLocks & toolkitLock::Pitch) != 0;
-            const bool scoped = !scopeIds.empty() && !pitchLocked;
+            const bool scaleLocked = (processorRef.sectionLocks & toolkitLock::Scale) != 0;
+            const bool scoped = !scopeIds.empty() && !pitchLocked && !scaleLocked;
             if (applyingHostParams && (scoped || !previous.notePitch.empty()))
             {
                 pushPreviewToProcessor();
@@ -1376,6 +1380,10 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
                 }
                 else
                     next.notePitch.clear();
+                if (pitchLocked)
+                    applyPitchLock(processorRef.lockedEdit, next);
+                if (scaleLocked)
+                    applyScaleLock(processorRef.lockedEdit, next);
                 processorRef.editFor(clip->filePath) = next;
                 captureLocksFromEdit(previous, next, clip);
                 rollEditor.setClip(*clip, next, selectedGroove());
@@ -1396,12 +1404,12 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
             const auto* clip = selectedClip();
             const int cx = clip != nullptr ? clip->complexity : -1;
             captureGrooveSectionLock(selectedGroove(), processorRef.lockedGroove, locks, cx);
-            if ((locks & (toolkitLock::Pitch | toolkitLock::Playback)) != 0)
+            if ((locks & (toolkitLock::Pitch | toolkitLock::Scale | toolkitLock::Playback)) != 0)
             {
                 if ((locks & toolkitLock::Pitch) != 0)
                     capturePitchLockTemplate(selectedEdit(), clip, processorRef.lockedEdit);
-                else
-                    applyPitchLock(selectedEdit(), processorRef.lockedEdit);
+                if ((locks & toolkitLock::Scale) != 0)
+                    captureScaleLockTemplate(selectedEdit(), clip, processorRef.lockedEdit);
                 if ((locks & toolkitLock::Playback) != 0)
                 {
                     processorRef.lockedEdit.extendMult = selectedEdit().extendMult;
@@ -1456,7 +1464,12 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
             {
                 e.octave = -1;
                 e.pitchShift = 0;
+                e.pitchInput = false;
                 e.octaveRange = 0;
+                e.outsideRange = OutsideRangeMode::Fold;
+            }
+            if ((locks & toolkitLock::Scale) == 0)
+            {
                 e.pitchMin = 0;
                 e.pitchMax = 127;
                 e.fitScale = false;
@@ -1469,10 +1482,15 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
             }
             if ((locks & toolkitLock::Playback) == 0)
                 e.extendMult = 1;
-            if ((locks & toolkitLock::Pitch) == 0 && (locks & toolkitLock::Playback) == 0)
+            if ((locks & (toolkitLock::Pitch | toolkitLock::Scale | toolkitLock::Playback)) == 0)
                 processorRef.lockedEdit = ClipEdit();
             else
-                applyPitchLock(e, processorRef.lockedEdit);
+            {
+                if ((locks & toolkitLock::Pitch) != 0)
+                    applyPitchLock(e, processorRef.lockedEdit);
+                if ((locks & toolkitLock::Scale) != 0)
+                    applyScaleLock(e, processorRef.lockedEdit);
+            }
             rollEditor.setClip(*clip, e, selectedGroove());
             pushPreviewToProcessor();
             updateMiniPreview();
@@ -1591,10 +1609,11 @@ MidiToolkitEditor::MidiToolkitEditor(MidiToolkitProcessor& p)
     appliedSortColumn = sidebar.getSortColumn();
     appliedSortAscending = sidebar.sortIsAscending();
 #if MIDITOOLKIT_MIDI_FX
-    processorRef.editorOpen = false;
     if (!processorRef.hasDefaultView)
     {
-        processorRef.effectsOpen = true;
+        processorRef.editorOpen = false;
+        processorRef.effectsOpen = false;
+        processorRef.previewOpen = true;
         // FX defaults to effect mode (transform track MIDI). Turn Passthrough
         // off to play generated/file clips instead of accepting input.
         processorRef.passthrough = true;
@@ -2045,6 +2064,23 @@ void MidiToolkitEditor::selectPathOrFirst(const juce::String& path)
             }
         }
     }
+    if (nextSel < 0 && path.isNotEmpty())
+    {
+        for (int i = 0; i < (int) displayRows.size(); ++i)
+        {
+            const auto& row = displayRows[(size_t) i];
+            if (!row.isDirectory || row.file.getFullPathName() != path)
+                continue;
+            selectedIdx = -1;
+            rollEditor.clearClip();
+            syncEffectsInspector();
+            processorRef.setPreviewState({}, false, false, false);
+            transport.setHasClip(false);
+            transport.setClipName({});
+            fileList.setSelectedIndex(i, juce::dontSendNotification);
+            return;
+        }
+    }
     if (nextSel < 0)
     {
         for (const auto& row : displayRows)
@@ -2065,6 +2101,13 @@ void MidiToolkitEditor::selectPathOrFirst(const juce::String& path)
         processorRef.setPreviewState({}, false, false, false);
         transport.setHasClip(false);
         transport.setClipName({});
+        for (int i = 0; i < (int) displayRows.size(); ++i)
+        {
+            if (!displayRows[(size_t) i].isDirectory)
+                continue;
+            fileList.setSelectedIndex(i, juce::dontSendNotification);
+            break;
+        }
     }
 }
 
@@ -2265,6 +2308,7 @@ void MidiToolkitEditor::rescanFolder(bool keepSelection, const juce::String& pre
         rootDir = juce::File(processorRef.lastBrowserDir);
     if (!rootDir.isDirectory())
     {
+        pendingBrowsePath.clear();
         clips.clear();
         fileList.setFolderName("Select a folder");
         rebuildEntries();
@@ -2272,6 +2316,9 @@ void MidiToolkitEditor::rescanFolder(bool keepSelection, const juce::String& pre
     }
 
     juce::String previousPath = preferredPath;
+    if (previousPath.isEmpty() && pendingBrowsePath.isNotEmpty())
+        previousPath = pendingBrowsePath;
+    pendingBrowsePath.clear();
     if (previousPath.isEmpty() && keepSelection
         && juce::isPositiveAndBelow(selectedIdx, (int) clips.size()))
         previousPath = clips[(size_t) selectedIdx].filePath;
@@ -2459,7 +2506,9 @@ void MidiToolkitEditor::rescanFolder(bool keepSelection, const juce::String& pre
         }
 
         std::vector<juce::File> childDirs;
-        if (!recursive && !found.empty())
+        // No MIDI files must not drop the subfolders. A recursive scan that
+        // found files stays a flat list and does not need folder rows.
+        if (!recursive || found.empty())
             childDirs = listDirectoryQuick(dir, 0).directories;
 
         juce::MessageManager::callAsync([safe, results = std::move(found),
@@ -3656,7 +3705,11 @@ void MidiToolkitEditor::rebuildEntries()
         }
     }
 
-    if (browseMode == 0 && rootDir.isDirectory() && !recursiveBrowse)
+    // A folder with no MIDI files still lists its subfolders. A recursive scan
+    // that found files stays a flat list.
+    const bool showChildFolders = browseMode == 0 && rootDir.isDirectory()
+                               && (!recursiveBrowse || (folderScanned && clips.empty()));
+    if (showChildFolders)
     {
         for (const auto& d : cachedSubdirs)
         {
@@ -3792,7 +3845,8 @@ void MidiToolkitEditor::enterFolderAtDisplay(int displayIdx)
     const auto& row = displayRows[(size_t) displayIdx];
     if (!row.isDirectory || !row.file.isDirectory())
         return;
-    setRootDirectory(row.file);
+    pendingBrowsePath.clear();
+    setRootDirectory(row.file, false, recursiveBrowse);
 }
 
 void MidiToolkitEditor::enterParentFolder()
@@ -3801,7 +3855,10 @@ void MidiToolkitEditor::enterParentFolder()
         return;
     const auto parent = rootDir.getParentDirectory();
     if (parent != rootDir && parent.isDirectory())
-        setRootDirectory(parent);
+    {
+        pendingBrowsePath = rootDir.getFullPathName();
+        setRootDirectory(parent, false, recursiveBrowse);
+    }
 }
 
 void MidiToolkitEditor::applyTimeStretchFromMultiplier()
@@ -4134,11 +4191,11 @@ void MidiToolkitEditor::selectIndex(int index)
     const int previous = selectedIdx;
 
     // Carry Fit/Map/Key/Mode across unlocked browse so audition stays in the
-    // chosen scale (still ephemeral — cleared when Pitch stays unlocked).
+    // chosen scale. A locked Pitch or Scale section keeps that file's edit.
     pendingCarriedScale = {};
     havePendingCarriedScale = false;
     if (previous >= 0 && previous != index
-        && (locks & toolkitLock::Pitch) == 0
+        && (locks & (toolkitLock::Pitch | toolkitLock::Scale)) == 0
         && juce::isPositiveAndBelow(previous, (int) clips.size()))
     {
         const auto& prev = clips[(size_t) previous];
@@ -4199,14 +4256,21 @@ void MidiToolkitEditor::finishClipSelection()
     const bool haveCarriedScale = havePendingCarriedScale;
     const ClipEdit carriedScale = pendingCarriedScale;
 
-    if ((locks & (toolkitLock::Pitch | toolkitLock::Playback)) == 0)
+    if ((locks & toolkitLock::Playback) == 0
+        && ((locks & (toolkitLock::Pitch | toolkitLock::Scale)) != (toolkitLock::Pitch | toolkitLock::Scale)))
     {
         // Unlocked: remember the analyzed key for melodic clips. Octave range
         // stays Off, and a drum clip is not given a key — both of those were
-        // turning filters on and moving kit notes.
+        // turning filters on and moving kit notes. A locked section keeps its
+        // own fields.
         auto& e = processorRef.editFor(clip.filePath);
+        const ClipEdit saved = e;
         prepareBrowsePitchEdit(e, clip);
-        if (haveCarriedScale && clip.kind != ClipKind::Drums)
+        if ((locks & toolkitLock::Pitch) != 0)
+            applyPitchLock(saved, e);
+        if ((locks & toolkitLock::Scale) != 0)
+            applyScaleLock(saved, e);
+        else if (haveCarriedScale && clip.kind != ClipKind::Drums)
         {
             e.fitScale = carriedScale.fitScale;
             e.mapToRoot = carriedScale.mapToRoot;
@@ -4272,7 +4336,7 @@ void MidiToolkitEditor::stampLockedSections(bool resetUnlockedGroove)
     const int index = selectedIdx;
     const auto& clip = clips[(size_t) index];
 
-    if ((locks & (toolkitLock::Pitch | toolkitLock::Playback)) != 0)
+    if ((locks & (toolkitLock::Pitch | toolkitLock::Scale | toolkitLock::Playback)) != 0)
     {
         auto& e = processorRef.editFor(clip.filePath);
         if ((locks & toolkitLock::Pitch) != 0)
@@ -4280,9 +4344,29 @@ void MidiToolkitEditor::stampLockedSections(bool resetUnlockedGroove)
             applyPitchLock(processorRef.lockedEdit, e);
             // Per-note stamps can still say "native octave" (-1) and then follow
             // each file. The locked section is one value until it is unlocked.
-            const auto stamped = capturePitchSettings(e);
             for (auto& entry : e.notePitch)
-                entry.second = stamped;
+            {
+                entry.second.octave = e.octave;
+                entry.second.pitchShift = e.pitchShift;
+                entry.second.octaveRange = e.octaveRange;
+                entry.second.outsideRange = e.outsideRange;
+            }
+        }
+        if ((locks & toolkitLock::Scale) != 0)
+        {
+            applyScaleLock(processorRef.lockedEdit, e);
+            for (auto& entry : e.notePitch)
+            {
+                entry.second.pitchMin = e.pitchMin;
+                entry.second.pitchMax = e.pitchMax;
+                entry.second.fitScale = e.fitScale;
+                entry.second.mapToRoot = e.mapToRoot;
+                entry.second.root = e.root;
+                entry.second.mode = e.mode;
+                entry.second.noteFilterMask = e.noteFilterMask;
+                entry.second.noteFilterType = e.noteFilterType;
+                entry.second.drumMap = e.drumMap;
+            }
         }
         if ((locks & toolkitLock::Playback) != 0)
             applyPlaybackLock(processorRef.lockedEdit, e, processorRef.lockAutoTrim, clip);
@@ -4314,13 +4398,13 @@ void MidiToolkitEditor::captureLocksFromEdit(const ClipEdit& previous, const Cli
                                              const StepClip* clip)
 {
     const auto locks = processorRef.sectionLocks;
-    if ((locks & (toolkitLock::Pitch | toolkitLock::Playback)) == 0)
+    if ((locks & (toolkitLock::Pitch | toolkitLock::Scale | toolkitLock::Playback)) == 0)
         return;
 
     if ((locks & toolkitLock::Pitch) != 0)
         capturePitchLockTemplate(next, clip, processorRef.lockedEdit);
-    else
-        applyPitchLock(next, processorRef.lockedEdit);
+    if ((locks & toolkitLock::Scale) != 0)
+        captureScaleLockTemplate(next, clip, processorRef.lockedEdit);
 
     if ((locks & toolkitLock::Playback) != 0)
     {
@@ -5338,7 +5422,7 @@ int MidiToolkitEditor::columnWidth() const
              + (processorRef.effectsOpen ? metrics::effectsPaneWidth() : 0);
     if (processorRef.passthrough && processorRef.effectsOpen)
         return metrics::effectsPaneWidth();
-    const int browser = juce::jmax(browserContentWidth(), metrics::fileTableWidth());
+    const int browser = browserContentWidth();
     return visibleWorkspaceWidth(sidebar.isCollapsed(),
                                  processorRef.editorOpen,
                                  processorRef.effectsOpen,
@@ -5782,7 +5866,7 @@ void MidiToolkitEditor::layoutContent()
     if (showFiles)
     {
         sideW = sidebar.idealWidth();
-        browserW = juce::jmax(metrics::fileTableWidth(), browserContentWidth());
+        browserW = browserContentWidth();
     }
     else
     {
@@ -5983,11 +6067,11 @@ public:
         static constexpr int map[] = { 75, 100, 115 };
         return map[juce::jlimit(0, 2, sizeIdx)];
     }
-    static constexpr int kPanelW = 290;
+    static constexpr int kPanelW = 320;
     static constexpr int kHeaderH = 44;
     static constexpr int kRowH = ds::region::sidebarRowH;
     static constexpr int kRowGap = 0;
-    static constexpr int kPadX = 16;
+    static constexpr int kPadX = 28;
 
     static bool narrowWidth(int) { return true; } // always single column
 
@@ -5997,7 +6081,7 @@ public:
             return kHeaderH + 8 + 22 + 18 + 12; // version + stamp
         // Appearance … Note labels, then Save default view.
         const int rows = 12;
-        return kHeaderH + 8 + rows * (kRowH + kRowGap) + 12;
+        return kHeaderH + 16 + rows * (kRowH + kRowGap) + 24;
     }
 
     /** Colour swatch that opens a ColourSelector callout. */
@@ -6263,7 +6347,7 @@ public:
         g.setColour(ds::line());
         g.fillRect(kPadX, kHeaderH, getWidth() - kPadX * 2, 1);
 
-        auto body = getLocalBounds().withTrimmedTop(kHeaderH + 8).reduced(kPadX, 6);
+        auto body = getLocalBounds().withTrimmedTop(kHeaderH + 16).reduced(kPadX, 12);
         if (aboutTab)
         {
             g.setFont(uiFontFixed(14.0f, true));
@@ -6312,7 +6396,7 @@ public:
         closeBtn.setBounds(juce::Rectangle<int>(getWidth() - kPadX - iconBtn, 0, iconBtn, kHeaderH)
                                .withSizeKeepingCentre(iconBtn, iconBtn));
 
-        auto body = getLocalBounds().withTrimmedTop(kHeaderH + 8).reduced(kPadX, 6);
+        auto body = getLocalBounds().withTrimmedTop(kHeaderH + 16).reduced(kPadX, 12);
         const int ctrlH = metrics::scaled(22);
         const bool showSettings = !aboutTab;
 

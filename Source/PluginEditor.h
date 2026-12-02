@@ -45,6 +45,9 @@ public:
                           bool scanSubdirs = false, bool remember = true);
     /** Rows currently shown in the file browser (folders + MIDI files). */
     int browserEntryCount() const { return fileList.getNumEntries(); }
+    juce::String browserFolderName() const { return fileList.getFolderName(); }
+    int browserSelectedIndex() const { return fileList.getSelectedIndex(); }
+    const FileListEntry* browserEntry(int index) const { return fileList.entryAt(index); }
     /** Parse one MIDI file for preview without a full folder Scan. */
     void ensureAndSelectFile(const juce::File& file);
     void toggleEditorFold();
@@ -360,6 +363,8 @@ private:
     std::vector<StepClip> clips;
     /** Immediate child folders for browse mode — filled async, never on the UI thread. */
     std::vector<juce::File> cachedSubdirs;
+    /** Folder to highlight after stepping up to its parent. */
+    juce::String pendingBrowsePath;
     /** Immediate MIDI files (names only) until Scan parses metadata. */
     std::vector<juce::File> cachedMidiFiles;
     /** True after Scan has parsed this folder's MIDI into `clips`. */

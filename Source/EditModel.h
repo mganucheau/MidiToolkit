@@ -478,6 +478,7 @@ void prepareBrowsePitchEdit(ClipEdit& e, const StepClip& clip);
     note filter) from `locked` into `target`. Per-note moves, trim, and extend
     stay on the target — those belong to Playback lock. */
 void applyPitchLock(const ClipEdit& locked, ClipEdit& target);
+void applyScaleLock(const ClipEdit& locked, ClipEdit& target);
 
 /** Stamp locked Playback onto `target`: extend, and either re-trim this clip's
     empty bars (`autoTrim`) or clear trim so a previous visit cannot turn it back on. */

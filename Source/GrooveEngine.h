@@ -819,7 +819,8 @@ namespace toolkitLock
     constexpr uint32_t Performance  = 1u << 2;
     constexpr uint32_t Pitch        = 1u << 3;
     constexpr uint32_t Effects      = 1u << 4;
-    constexpr uint32_t All = Playback | Timing | Performance | Pitch | Effects;
+    constexpr uint32_t Scale        = 1u << 5; // key, mode, fit, map, filter
+    constexpr uint32_t All = Playback | Timing | Performance | Pitch | Scale | Effects;
     constexpr uint32_t AnyGroove = Timing | Performance | Effects;
 }
 

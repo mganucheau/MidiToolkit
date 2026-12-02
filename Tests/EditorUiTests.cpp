@@ -658,3 +658,67 @@ TEST_CASE("ink flips with the fill", "[theme]")
     CHECK(onTeal.getPerceivedBrightness() > 0.8f);
     CHECK(onGold.getPerceivedBrightness() < 0.2f);
 }
+
+TEST_CASE("a folder with no MIDI files still lists its subfolders", "[editorui]")
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+
+    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                          .getChildFile("MidiToolkitEmptyBrowse-"
+                                        + juce::String(juce::Time::currentTimeMillis()));
+    root.deleteRecursively();
+    root.getChildFile("Alpha").getChildFile("Inner").createDirectory();
+    root.getChildFile("Beta").createDirectory();
+
+    MidiToolkitProcessor proc;
+    proc.passthrough = false;
+    proc.passthroughActive.store(false);
+    proc.effectsOpen = false;
+    proc.lastBrowserDir.clear();
+    proc.includeSubdirs = false;
+    proc.browseMode = 0;
+
+    std::unique_ptr<juce::AudioProcessorEditor> ed(proc.createEditor());
+    auto* browser = dynamic_cast<MidiToolkitEditor*>(ed.get());
+    REQUIRE(browser != nullptr);
+    ed->setSize(1100, 620);
+    browser->setRootDirectory(root, false, false, false);
+
+    auto showing = [&](const juce::String& folder, const juce::String& selectedName, int count)
+    {
+        const auto start = juce::Time::getMillisecondCounter();
+        while (juce::Time::getMillisecondCounter() - start < 4000)
+        {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.04, false);
+            if (browser->browserFolderName() != folder || browser->browserEntryCount() < count)
+                continue;
+            const auto* entry = browser->browserEntry(browser->browserSelectedIndex());
+            if (entry != nullptr && entry->isDirectory && entry->name == selectedName)
+                return true;
+        }
+        return false;
+    };
+
+    INFO("root entries " << browser->browserEntryCount()
+         << " selected " << browser->browserSelectedIndex()
+         << " folder " << browser->browserFolderName());
+    REQUIRE(showing(root.getFileName(), "Alpha", 2));
+
+    REQUIRE(browser->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+    REQUIRE(showing("Alpha", "Inner", 1));
+
+    REQUIRE(browser->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)));
+    REQUIRE(showing(root.getFileName(), "Alpha", 2));
+
+    REQUIRE(browser->keyPressed(juce::KeyPress(juce::KeyPress::downKey)));
+    const auto* beta = browser->browserEntry(browser->browserSelectedIndex());
+    REQUIRE(beta != nullptr);
+    CHECK(beta->name == "Beta");
+
+    REQUIRE(browser->keyPressed(juce::KeyPress(juce::KeyPress::rightKey)));
+    REQUIRE(browser->keyPressed(juce::KeyPress(juce::KeyPress::leftKey)));
+    REQUIRE(showing(root.getFileName(), "Beta", 2));
+
+    ed = nullptr;
+    root.deleteRecursively();
+}
